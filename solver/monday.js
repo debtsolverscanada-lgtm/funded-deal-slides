@@ -274,6 +274,14 @@ function mergeSubitems(oldS, freshS, subCols) {
   for (const f of fresh.values()) out.push(f);
   return out;
 }
+// Monday comments and replies deleted in Solver.ca (their Monday ids are kept in goneMids) stay deleted on the next copy.
+function withoutGone(freshU, gone) {
+  if (!Array.isArray(freshU) || !Array.isArray(gone) || !gone.length) return freshU;
+  const g = new Set(gone.map(String));
+  const out = freshU.filter(u => !(u && u.mid && g.has(String(u.mid)))).map(u => (u && Array.isArray(u.replies) && u.replies.some(r => r && r.mid && g.has(String(r.mid))) ? { ...u, replies: u.replies.filter(r => !(r && r.mid && g.has(String(r.mid)))) } : u));
+  if (freshU.full === true || out.length < freshU.length) Object.defineProperty(out, 'full', { value: freshU.full === true || freshU.length >= UPDATES_LIMIT });
+  return out;
+}
 // An item doc: fresh (from itemDoc) merged into the stored one. cols/subCols: the board's columns as Monday has them.
 // cols/subCols null: Monday's columns aren't known, so only the values the fresh copy carries are replaced.
 function mergeItemDoc(old, fresh, cols, subCols) {
@@ -282,7 +290,7 @@ function mergeItemDoc(old, fresh, cols, subCols) {
     ...old,
     name: fresh.name, group: fresh.group, mondayId: fresh.mondayId, createdAt: old.createdAt || fresh.createdAt,
     values: mergeValues(old.values, fresh.values, cols),
-    updates: mergeUpdates(old.updates, fresh.updates),
+    updates: mergeUpdates(old.updates, withoutGone(fresh.updates, old.goneMids)),
     subitems: mergeSubitems(old.subitems, fresh.subitems, subCols),
   };
 }
@@ -369,8 +377,12 @@ function convForm(views, cols) {
     let st = {}; try { st = JSON.parse(v.settings_str || '{}') || {}; } catch (e) { continue; }
     const qs = st.columns || {}, order = st.sortedQuestionsList || Object.keys(qs);
     const questions = order.map(id => ({ id, q: qs[id] })).filter(({ id, q }) => q && q.visible && ids.has(id))
-      .map(({ id, q }) => ({ col: id, q: String(q.question || '').trim(), desc: String(q.description || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() }));
-    if (questions.length) return { title: st.formTitle || v.name || 'Fact find', questions };
+      .map(({ id, q }) => ({ col: id, q: String(q.question || '').trim(), desc: String(q.description || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
+        required: !!(q.required || q.mandatory || q.forceRequired), ...(q.prefill && q.prefill.enabled && q.prefill.lookup ? { param: String(q.prefill.lookup) } : {}) }));
+    const plain = s => String(s || '').replace(/<\/p>\s*<p>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/[ \t]+/g, ' ').trim();
+    const thanks = [plain(st.success_title), plain(st.success_content)].filter(Boolean).join('\n');
+    if (questions.length) return { title: st.formTitle || v.name || 'Fact find', questions, ...(thanks ? { thanks: thanks.slice(0, 500) } : {}),
+      ...(/^#[0-9a-f]{6}$/i.test(st.backgroundColor || '') ? { color: st.backgroundColor } : {}), ...(/^https:\/\//.test(st.formLogoPath || '') ? { logo: st.formLogoPath } : {}) };
   }
   return null;
 }

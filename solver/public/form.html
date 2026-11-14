@@ -34,7 +34,13 @@ button { font: inherit; font-weight: 600; background: #fff; color: #000; border:
 button[disabled] { opacity: .6; cursor: default; }
 .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 .foot { color: var(--muted); font-size: 12px; text-align: center; margin-top: 18px; }
-.done h1 { font-size: 22px; }
+.done h1 { font-size: 22px; white-space: pre-line; }
+/* the form's own colour (Monday's form colour): the button, focus ring and picked choices */
+button { background: var(--accent, #fff); color: var(--accent-fg, #000); }
+input:focus, textarea:focus, select:focus { outline-color: var(--accent, #fff); }
+.choice input { accent-color: var(--accent, #fff); }
+.logo { display: block; max-height: 64px; max-width: 70%; object-fit: contain; margin: 0 0 16px; }
+.q[hidden] { display: none; }
 /* 16px fields: iPhone doesn't zoom the page when one is tapped */
 input, textarea, select { font-size: 16px !important; }
 </style>
@@ -65,20 +71,44 @@ input, textarea, select { font-size: 16px !important; }
       default: return `<input type="text" id="${id}" name="${esc(f.key)}" maxlength="500" ${f.key === 'name' ? 'autocomplete="name"' : ''} ${req}>`;
     }
   }
+  // the link's own values (?campaign=spring&ad=video1): hidden questions are filled from them, shown ones start with them
+  const params = new URLSearchParams(location.search), fromLink = f => { for (const k of [f.param, f.key]) { if (k && params.has(k)) return params.get(k); } return null; };
+  const isShown = f => { const c = f.showIf; if (!c) return true; const src = def.fields.find(x => x.key === c.key); if (!src || !isShown(src)) return false;
+    const form = document.getElementById('form'); if (!form) return false;
+    if (src.type === 'checkbox') { const el = form.querySelector('#f_' + CSS.escape(src.key)); return c.val === 'checked' && !!(el && el.checked); }
+    return [...form.querySelectorAll(`[name="${CSS.escape(src.key)}"]`)].some(el => el.tagName === 'SELECT' ? el.value === c.val : el.checked && el.value === c.val); };
+  function applyConditions() { for (const f of def.fields) { if (!f.showIf) continue; const box = card.querySelector(`[data-q="${CSS.escape(f.key)}"]`); if (box) box.hidden = !isShown(f); } }
+  function prefill() {
+    const form = document.getElementById('form');
+    for (const f of def.fields) {
+      const v = fromLink(f); if (v == null || f.hidden) continue;
+      if (f.type === 'checkbox') { const el = form.querySelector('#f_' + CSS.escape(f.key)); if (el) el.checked = /^(1|true|yes|on)$/i.test(v); continue; }
+      if (f.type === 'status' || f.type === 'dropdown') { const want = v.split(',').map(x => x.trim().toLowerCase()); const ids = (f.options || []).filter(o => want.includes(String(o.id).toLowerCase()) || want.includes(String(o.label).toLowerCase())).map(o => String(o.id));
+        form.querySelectorAll(`[name="${CSS.escape(f.key)}"]`).forEach(el => { if (el.tagName === 'SELECT') { if (ids[0]) el.value = ids[0]; } else el.checked = ids.includes(el.value); }); continue; }
+      const el = form.querySelector('#f_' + CSS.escape(f.key)); if (el) el.value = v.slice(0, f.type === 'long' ? 5000 : 500);
+    }
+  }
   function render() {
     document.title = def.title || 'Form';
-    card.innerHTML = `<h1>${esc(def.title)}</h1>${def.desc ? `<p class="desc">${esc(def.desc)}</p>` : '<div style="height:12px"></div>'}
+    if (def.color) { const c = def.color, n = parseInt(c.slice(1), 16), lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+      document.documentElement.style.setProperty('--accent', c); document.documentElement.style.setProperty('--accent-fg', lum > 0.6 ? '#000' : '#fff'); }
+    const shownFields = def.fields.filter(f => !f.hidden);
+    card.innerHTML = `${def.logo ? `<img class="logo" src="${esc(def.logo)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}<h1>${esc(def.title)}</h1>${def.desc ? `<p class="desc">${esc(def.desc)}</p>` : '<div style="height:12px"></div>'}
       <form id="form" novalidate>
-        ${def.fields.map(f => `<div class="q" data-q="${esc(f.key)}"><label class="t" for="f_${esc(f.key)}">${esc(f.label)}${f.required ? '<span class="req">Required</span>' : ''}</label>${f.help ? `<span class="help">${esc(f.help)}</span>` : ''}${input(f)}<span class="err" aria-live="polite"></span></div>`).join('')}
+        ${shownFields.map(f => `<div class="q" data-q="${esc(f.key)}"><label class="t" for="f_${esc(f.key)}">${esc(f.label)}${f.required ? '<span class="req">Required</span>' : ''}</label>${f.help ? `<span class="help">${esc(f.help)}</span>` : ''}${input(f)}<span class="err" aria-live="polite"></span></div>`).join('')}
         <div class="hp" aria-hidden="true"><label>Website <input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
         <p class="err" id="formerr" aria-live="polite"></p>
         <button type="submit" id="go">Send</button>
       </form>`;
     document.getElementById('form').addEventListener('submit', submit);
+    document.getElementById('form').addEventListener('change', applyConditions);
+    prefill(); applyConditions();
   }
   function collect() {
     const form = document.getElementById('form'), answers = {};
     for (const f of def.fields) {
+      if (f.hidden) { const v = fromLink(f); if (v != null && v.trim()) answers[f.key] = f.type === 'checkbox' ? /^(1|true|yes|on)$/i.test(v) : v.trim().slice(0, 500); continue; }
+      if (!isShown(f)) continue; // a question its condition hides isn't sent
       if (f.type === 'dropdown') answers[f.key] = [...form.querySelectorAll(`input[name="${CSS.escape(f.key)}"]:checked`)].map(x => x.value).join(', ');
       else if (f.type === 'status' && (f.options || []).length <= 6) { const c = form.querySelector(`input[name="${CSS.escape(f.key)}"]:checked`); answers[f.key] = c ? c.value : ''; }
       else if (f.type === 'checkbox') answers[f.key] = form.querySelector('#f_' + CSS.escape(f.key)).checked;
@@ -89,6 +119,7 @@ input, textarea, select { font-size: 16px !important; }
   function check(answers) {
     let first = null;
     for (const f of def.fields) {
+      if (f.hidden || !isShown(f)) continue;
       const box = card.querySelector(`[data-q="${CSS.escape(f.key)}"]`), v = answers[f.key]; let msg = '';
       if (f.required && (v === '' || v === false)) msg = 'Please answer this.';
       else if (v && f.type === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) msg = 'Enter an email like name@example.com.';
@@ -110,6 +141,7 @@ input, textarea, select { font-size: 16px !important; }
         body: JSON.stringify({ answers, website: document.querySelector('input[name=website]').value, t: def.t || started }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || 'That didn’t send. Try again.');
+      if (d.redirect && /^https:\/\//i.test(d.redirect)) { location.href = d.redirect; return; } // the team's own thank-you page
       card.classList.add('done');
       card.innerHTML = `<h1>${esc(d.thanks || 'Thanks! We got your answers.')}</h1><p class="desc">You can close this page.</p>`;
     } catch (x) { err.textContent = x.message; go.disabled = false; go.textContent = 'Send'; }

@@ -199,7 +199,7 @@ const boardCache = new Map(); // board id -> { t, v: { name, access, columns, pe
 function boardInfo(bid) {
   const hit = boardCache.get(bid); if (hit && Date.now() - hit.t < 10000) return hit.v;
   const r = q.doc.get('boards/' + bid); let v = null;
-  if (r) { try { const d = JSON.parse(r.data); v = { name: d.name, access: d.access || null, columns: d.columns || [], perms: d.perms || null, groups: d.groups || [] }; } catch (e) {} }
+  if (r) { try { const d = JSON.parse(r.data); v = { name: d.name, access: d.access || null, columns: d.columns || [], perms: d.perms || null, groups: d.groups || [], createdBy: d.createdBy || '' }; } catch (e) {} }
   boardCache.set(bid, { t: Date.now(), v }); return v;
 }
 const boardOfPath = p => { const m = /^boards\/([^/]+)(\/items(\/[^/]+)?)?$/.exec(p || ''); return m ? m[1] : null; };
@@ -209,11 +209,27 @@ function mustSee(user, bid) { const b = boardInfo(bid); if (b && !canSee(user, b
 // board.perms = { locks: { colId: [emails who may still edit] }, assignedOnly: [person col ids], guestEdit: [col ids] }
 const permsOf = b => (b && b.perms) || {};
 const lowerList = a => (Array.isArray(a) ? a : []).map(e => String(e || '').trim().toLowerCase()).filter(Boolean);
+// Monday's board permission ("Edit everything / Edit content / View only"): perms.level is '' (everyone who sees the board
+// edits everything), 'content' (they work the items, but only the board's owners change its columns, groups, rules and name)
+// or 'view' (only the owners change anything; everyone else can still read it, post updates and email/text the leads).
+// Board owners: admins, whoever made the board, and the emails in perms.owners (Monday's board owners).
+const EDIT_LEVELS = ['', 'content', 'view'];
+function isBoardOwner(user, b) {
+  if (!user || !b) return false; if (user.role === 'admin') return true;
+  if (user.role === 'guest') return false; // a guest is never an owner, even if listed
+  return (!!user.id && b.createdBy === user.id) || lowerList(permsOf(b).owners).includes(String(user.email || '').toLowerCase());
+}
+function editLevel(user, b) { if (!b || isBoardOwner(user, b)) return ''; const l = permsOf(b).level; return EDIT_LEVELS.includes(l) ? l : ''; }
+function levelError(b, lvl) {
+  const e = new HttpError(403, lvl === 'view' ? `“${(b && b.name) || 'This board'}” is view only. Only admins and the board’s owners can change it; you can still post updates.` : `On “${(b && b.name) || 'this board'}” you can work the items, but only admins and the board’s owners change its columns, groups, automations and name.`);
+  e.code = 'locked'; return e;
+}
 // Columns this person may NOT change. Admins can change everything. Guests can only change guest-editable columns.
 // API keys and lead links are `null` users: locked columns are closed to them too.
 function lockedCols(user, b) {
   const out = new Set(); if (!b) return out;
   if (user && user.role === 'admin') return out;
+  if (user && editLevel(user, b) === 'view') { for (const c of b.columns || []) out.add(c.id); return out; } // a view-only board: every column
   const locks = permsOf(b).locks || {}, me = String((user && user.email) || '').toLowerCase();
   for (const [cid, emails] of Object.entries(locks)) if (!me || !lowerList(emails).includes(me)) out.add(cid);
   if (user && user.role === 'guest') { const ge = new Set(permsOf(b).guestEdit || []); for (const c of b.columns || []) if (!ge.has(c.id)) out.add(c.id); }
@@ -227,6 +243,7 @@ function changedCols(before, after) {
   return out;
 }
 function lockError(b, cols) {
+  if (permsOf(b).level === 'view' && ![...cols].some(c => c in (permsOf(b).locks || {}))) return levelError(b, 'view'); // locked because the board is view only
   const names = [...cols].map(c => '“' + colTitle(b, c) + '”');
   const e = new HttpError(403, `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} locked on this board. Only admins${Object.keys(permsOf(b).locks || {}).length ? ' and the people the admin listed' : ''} can change ${names.length === 1 ? 'it' : 'them'}.`);
   e.code = 'locked'; return e;
@@ -252,13 +269,14 @@ const restricted = (user, b) => !!b && !(user && user.role === 'admin') && (perm
 function boardForUser(user, data) {
   if (!data || !user || user.role !== 'guest') return data;
   const { access, perms, ...rest } = data;
-  return { ...rest, access: { private: true, members: [String(user.email).toLowerCase()] }, perms: { guestEdit: (perms && perms.guestEdit) || [], locks: Object.fromEntries(Object.keys((perms && perms.locks) || {}).map(k => [k, []])) } };
+  return { ...rest, access: { private: true, members: [String(user.email).toLowerCase()] }, perms: { guestEdit: (perms && perms.guestEdit) || [], ...(perms && perms.level ? { level: perms.level } : {}), locks: Object.fromEntries(Object.keys((perms && perms.locks) || {}).map(k => [k, []])) } };
 }
 function cleanPerms(p, b) {
   const ids = new Set(((b && b.columns) || []).map(c => c.id)), person = new Set(((b && b.columns) || []).filter(c => c.type === 'person').map(c => c.id));
   const locks = {};
   for (const [cid, emails] of Object.entries((p && p.locks) || {})) if (ids.has(cid)) locks[cid] = [...new Set(lowerList(emails).filter(e => /^[^@\s]+@[^@\s]+$/.test(e)))].sort();
-  return { locks, assignedOnly: [...new Set(((p && p.assignedOnly) || []).filter(c => person.has(c)))], guestEdit: [...new Set(((p && p.guestEdit) || []).filter(c => ids.has(c)))] };
+  const level = EDIT_LEVELS.includes(p && p.level) ? p.level : '', owners = [...new Set(lowerList(p && p.owners).filter(e => /^[^@\s]+@[^@\s]+$/.test(e)))].sort();
+  return { locks, assignedOnly: [...new Set(((p && p.assignedOnly) || []).filter(c => person.has(c)))], guestEdit: [...new Set(((p && p.guestEdit) || []).filter(c => ids.has(c)))], ...(level ? { level } : {}), ...(owners.length ? { owners } : {}) };
 }
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -429,11 +447,18 @@ function itemNotifications(dp, before, after, actor) {
     if (added.length) notifyNames(added, { kind: 'assign', text: `${who} assigned you to ${where} (${c.title})`, board: bid, item: iid }, actor && actor.id);
   }
   // @mentions in new updates
-  const seen = new Set(((before && before.updates) || []).map(u => u.at + '|' + u.text));
+  const seen = new Set(((before && before.updates) || []).flatMap(u => [u.at + '|' + u.text, ...(u.id ? ['#' + u.id] : [])]));
   for (const u of after.updates || []) {
-    if (seen.has(u.at + '|' + u.text)) continue;
-    const users = mentionedUsers(u.text); if (!users.length) continue;
-    notifyUsers(users, { kind: 'mention', text: `${u.byName || who} mentioned you on ${where}: “${snippet(u.text)}”`, board: bid, item: iid }, actor && actor.id);
+    if (seen.has(u.at + '|' + u.text) || (u.id && seen.has('#' + u.id))) continue; // an edited update: applyUpdateOps tells only the newly mentioned
+    const users = mentionedUsers(u.text);
+    if (users.length) notifyUsers(users, { kind: 'mention', text: `${u.byName || who} mentioned you on ${where}: “${snippet(u.text)}”`, board: bid, item: iid }, actor && actor.id);
+    // Monday's item subscribers hear about a new update too: the item's assignees and (on a private board) its members.
+    // Only for an update a signed-in person posted themselves; never for automations, API keys or lead links.
+    if (!before || !actor || !/^u_/.test(String(actor.id || '')) || u.by !== actor.id) continue; // not on copies, moves or restores
+    const subs = [...b.columns.filter(c => c.type === 'person').flatMap(c => people((after.values || {})[c.id])), ...((b.access && b.access.private && b.access.members) || []).map(String)];
+    const told = new Set(users.map(x => x.id));
+    const rest = usersByNames(subs).filter(x => !told.has(x.id) && x.role !== 'guest');
+    if (rest.length) notifyUsers(rest, { kind: 'update', text: `${u.byName || who} posted an update on ${where}: “${snippet(u.text)}”`, board: bid, item: iid }, actor.id);
   }
 }
 
@@ -616,7 +641,7 @@ const ext = require('./ext.js')({ db, q, now, broadcast, HttpError, readBody, se
 module.exports.integ = integ;
 // ---- history, undo, recycle bin, search, templates, public forms, connected columns, time tracking (features.js) ----
 const features = require('./features.js')({ db, q, now, broadcast, HttpError, readBody, send, canSee, mustSee, boardInfo, boardCache, itemVisible, restricted, lockedCols, lockError,
-  canWrite, integ, ext, cleanAccess, workspaceAccess, itemNotifications, publicDir: PUBLIC_DIR, clearSummary: () => summaryCache.clear(), startIndex: require.main === module, clientIp,
+  canWrite, integ, ext, cleanAccess, workspaceAccess, itemNotifications, editLevel, levelError, publicDir: PUBLIC_DIR, clearSummary: () => summaryCache.clear(), startIndex: require.main === module, clientIp,
   formulaText: (b, c, item) => { const r = formulaResult(b, item, c); return r.error ? '' : KSFormula.format(r.value); } });
 module.exports.features = features;
 // ---- a board's items as sent to everyone who sees all of them: built and gzipped once, kept until the next write ----
@@ -1024,6 +1049,8 @@ async function api(req, res, url) {
     });
     return send(res, 200, summaryFor(ws, mine));
   }
+  // ---- My work (Monday's "My work"): open items assigned to me on every board I can see, by follow-up date ----
+  if (p === '/api/mywork' && method === 'GET') return send(res, 200, myWork(user, true));
 
   // ---- export the board view (CSV or Excel) ----
   if (p === '/api/export' && (method === 'GET' || method === 'POST')) {
@@ -1054,6 +1081,7 @@ async function api(req, res, url) {
     const bid = url.searchParams.get('board') || '';
     if (!/^[A-Za-z0-9_\-.~:@+]{1,200}$/.test(bid) || !boardInfo(bid)) throw new HttpError(404, 'No such board.');
     mustSee(user, bid);
+    if (editLevel(user, boardInfo(bid)) === 'view') throw levelError(boardInfo(bid), 'view');
     let name = 'file'; try { name = decodeURIComponent(String(req.headers['x-filename'] || 'file')); } catch (e) {}
     const buf = await readRaw(req, 10 * 1024 * 1024);
     let table;
@@ -1090,6 +1118,7 @@ async function api(req, res, url) {
     mustSee(user, up.bid);
     const r = q.doc.get('boards/' + up.bid); if (!r) throw new HttpError(404, 'No such board.');
     const b = { id: up.bid, ...JSON.parse(r.data) }, locked = lockedCols(user, b);
+    if (editLevel(user, b) === 'view') throw levelError(b, 'view');
     const mapping = Array.isArray(body.mapping) ? body.mapping.map(x => String(x || '')) : [];
     const blocked = mapping.filter(m => m && locked.has(m)); if (blocked.length) throw lockError(b, new Set(blocked));
     if (!mapping.includes('name')) throw new HttpError(400, 'Pick the column that holds each item’s name.');
@@ -1154,9 +1183,16 @@ async function api(req, res, url) {
     const guestEdit = user.role === 'guest' && isItem && method === 'PATCH';
     if (!canWrite(user) && !guestEdit) throw new HttpError(403, user.role === 'guest' ? 'Guests can post updates and fill in the columns the admin opened to guests.' : 'Your account can view boards but not change them.');
     if (dp.startsWith('meta/') && user.role !== 'admin') throw new HttpError(403, 'Only admins can change workspace settings.');
+    const lvl = bid && info ? editLevel(user, info) : ''; // the board's "who can edit" setting (see EDIT_LEVELS)
+    if (lvl === 'view' && method === 'DELETE') throw levelError(info, 'view');
     if (method === 'PUT' || method === 'PATCH') {
       const body = await readBody(req);
-      let data = body;
+      if (lvl === 'view' && !(isItem && method === 'PATCH' && body && typeof body === 'object' && Object.keys(body).every(k => k === '$append' || k === '$upd')
+        && Object.keys((body.$append && typeof body.$append === 'object' && body.$append) || {}).every(k => k === 'updates' || k === 'activity'))) throw levelError(info, 'view'); // updates only
+      if (lvl === 'content' && isBoard && body && typeof body === 'object')
+        for (const k of ['columns', 'groups', 'automations', 'name', 'subColumns']) if (k in body && JSON.stringify(body[k]) !== JSON.stringify(before ? before[k] : undefined)) throw levelError(info, 'content');
+      const uops = isItem && method === 'PATCH' && Array.isArray(body.$upd) ? body.$upd.slice(0, 20) : null; delete body.$upd; // see applyUpdateOps
+      let data = body, afterUpd = null;
       // { $had: { columns: [ids] } }: what the page knew when it sent a whole columns/groups/rules list (see patchBoard)
       const had = isBoard && method === 'PATCH' && body && body.$had && typeof body.$had === 'object' ? body.$had : null; if (body && typeof body === 'object') delete body.$had;
       if (isItem && body && typeof body.name === 'string' && body.name.length > 500) body.name = body.name.slice(0, 500); // item names are capped, like subitem names
@@ -1174,8 +1210,8 @@ async function api(req, res, url) {
           if (method === 'PUT' && was !== undefined) data[k] = was;
         }
         // a shared board's name is the admin's (or whoever made it) to change, like who sees it
-        if (before && before.createdBy !== user.id && typeof body.name === 'string' && body.name !== before.name) {
-          if (method === 'PATCH') throw new HttpError(403, 'Only an admin or the person who made this board can rename it.');
+        if (before && !isBoardOwner(user, before) && typeof body.name === 'string' && body.name !== before.name) {
+          if (method === 'PATCH') throw new HttpError(403, 'Only an admin or the board’s owners (whoever made it, and the people the admin listed) can rename it.');
           data.name = before.name;
         }
       }
@@ -1251,6 +1287,7 @@ async function api(req, res, url) {
           else for (const k of Object.keys(data.values || {})) if (locked.has(baseCol(k)) && data.values[k] !== '' && data.values[k] != null) { delete data.values[k]; if (!stripped.includes(baseCol(k))) stripped.push(baseCol(k)); }
         }
       }
+      if (uops && before) afterUpd = applyUpdateOps(data, uops, user, bid, id); // after the guest/member checks: each op checks its own rights
       if (isItem) { const m = /^boards\/([^/]+)\/items\//.exec(dp); if (m) markWasJunk(m[1], before, data); }
       const json = JSON.stringify(data);
       if (json.length > 1024 * 1024) throw new HttpError(413, 'That record is too large.');
@@ -1260,6 +1297,7 @@ async function api(req, res, url) {
       broadcast({ op: 'set', col, id, data, ...(isBoard ? { prevAccess: before ? before.access || null : null } : {}) });
       integ.itemChanged(dp, before, data, user.id);
       try { itemNotifications(dp, before, data, user); } catch (e) { console.error('notifications:', e.message); }
+      if (afterUpd) afterUpd();
       if (isItem) ext.itemSaved(dp, before, data, user);
       if (isItem && !before && data.copiedFrom) { try { ext.newleads.noteItem(bid, id, data); } catch (e) {} } // NEW CLIENT banner
       if (guestNotes) integ.sendNotes(guestNotes.b, id, data, guestNotes.notes);
@@ -1314,6 +1352,72 @@ function buildSummary(ws) {
     boards.push(boardStats(r.id, b));
   }
   return boards;
+}
+// ---------- My work ----------
+// Open items where a person column names me (by name, email, or a first name only I have), plus every open item
+// on a private board I'm a member of that has no person column (a rep's own board). Junk, signed and closed groups are left out.
+const myWorkCache = new Map(); // user id -> { at, v }
+function myWorkKeys(user) {
+  const all = nq.activeUsers.all(), keys = new Set([norm(user.name), norm(user.email)].filter(Boolean));
+  const first = norm(user.name).split(' ')[0];
+  if (first && all.filter(u => norm(u.name).split(' ')[0] === first).length === 1) keys.add(first);
+  return keys;
+}
+function myWork(user, fresh) {
+  const hit = myWorkCache.get(user.id); if (!fresh && hit && Date.now() - hit.at < 20000) return hit.v;
+  const keys = myWorkKeys(user), me = String(user.email || '').toLowerCase();
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const out = [];
+  for (const r of q.docsInCol.all('boards')) {
+    let b; try { b = JSON.parse(r.data); } catch (e) { continue; }
+    if (!canSee(user, b.access)) continue;
+    const personCols = (b.columns || []).filter(c => c.type === 'person');
+    const ownBoard = !personCols.length && b.access && b.access.private && (b.access.members || []).some(e => String(e).toLowerCase() === me);
+    if (!personCols.length && !ownBoard) continue;
+    // only dates that mean "work this then" (not a birthday or the date it was signed)
+    const dates = (b.columns || []).filter(c => c.type === 'date' && /follow|next|call ?back|due|deadline|remind|appoint|meeting|task/i.test(c.title)), follow = dates.filter(c => /follow|next|call ?back|due/i.test(c.title));
+    const status = (b.columns || []).find(c => c.type === 'status');
+    // the rest of the lead's name and its phone, so two "Rowan"s can be told apart (item names are often first names only)
+    const lastCol = (b.columns || []).find(c => c.type === 'text' && /^(last ?name|surname)$/i.test(String(c.title || '').trim())), phoneCol = (b.columns || []).find(c => c.type === 'phone');
+    const closed = new Set((b.groups || []).filter(g => /junk|unqualif|signed|funded|closed|\blost\b|\bwon\b|dead/i.test(g.name || '')).map(g => g.id));
+    const gname = id => ((b.groups || []).find(g => g.id === id) || {}).name || '';
+    const info = boardInfo(r.id), only = restricted(user, info);
+    for (const it of q.docsInCol.all(`boards/${r.id}/items`)) {
+      let d; try { d = JSON.parse(it.data); } catch (e) { continue; }
+      if (closed.has(d.group)) continue;
+      const v = d.values || {};
+      if (!ownBoard && !personCols.some(c => people(v[c.id]).some(n => keys.has(norm(n))))) continue;
+      if (only && !itemVisible(user, info, d)) continue;
+      const dc = [...follow, ...dates].find(c => /^\d{4}-\d{2}-\d{2}/.test(String(v[c.id] || '')));
+      const l = status && (status.labels || []).find(x => x.id === String(v[status.id]));
+      const last = lastCol ? String(v[lastCol.id] || '').trim() : '', nm = String(d.name || '');
+      out.push({ board: r.id, boardName: b.name, id: it.id, name: d.name || '', last: last && !nm.toLowerCase().includes(last.toLowerCase()) ? last.slice(0, 80) : '', phone: phoneCol ? String(v[phoneCol.id] || '').slice(0, 40) : '', group: gname(d.group), date: dc ? String(v[dc.id]).slice(0, 10) : '', dateCol: dc ? dc.title : '', status: l && l.label !== '(blank)' ? { label: l.label, color: l.color } : null });
+    }
+  }
+  out.sort((a, b) => (a.date ? 0 : 1) - (b.date ? 0 : 1) || a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  const v = { today, total: out.length, items: out.slice(0, 600) };
+  if (myWorkCache.size > 500) myWorkCache.clear();
+  myWorkCache.set(user.id, { at: Date.now(), v }); return v;
+}
+// Monday's due-date reminders, for My work: once a morning (after DIGEST_HOUR, default 7, company time) each person
+// with follow-ups due today or overdue gets one in-app notification (and push/email if they turned those on).
+// Off switch: KS_DUE_REMINDERS=off.
+function dueReminders() {
+  const t = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, hour: '2-digit', hour12: false }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  if (Number(t.hour === '24' ? 0 : t.hour) < Number(process.env.DIGEST_HOUR || 7)) return 0;
+  const since = new Date(Date.now() - 18 * 3600e3).toISOString(); let sent = 0;
+  for (const u of nq.activeUsers.all()) {
+    if (u.role === 'guest' || db.prepare("SELECT 1 FROM notifications WHERE user_id = ? AND kind = 'due' AND at > ? LIMIT 1").get(u.id, since)) continue;
+    const w = myWork(u, true), due = w.items.filter(x => x.date === w.today).length, late = w.items.filter(x => x.date && x.date < w.today).length;
+    if (!due && !late) continue;
+    const parts = [due ? `${due} follow-up${due === 1 ? '' : 's'} due today` : '', late ? `${late} overdue` : ''].filter(Boolean).join(' and ');
+    sent += notifyUsers([u], { kind: 'due', text: `My work: you have ${parts}.`, board: null, item: null });
+  }
+  return sent;
+}
+if (process.env.KS_DUE_REMINDERS !== 'off' && require.main === module) {
+  setInterval(() => { try { dueReminders(); } catch (e) { console.error('due reminders:', e.message); } }, 15 * 60 * 1000).unref();
+  setTimeout(() => { try { dueReminders(); } catch (e) { console.error('due reminders:', e.message); } }, 60 * 1000).unref();
 }
 function summaryFor(ws, list) {
   const spark = Array(14).fill(0), followups = { overdue: 0, dueToday: 0, upcoming: 0 }; let total = 0, newWeek = 0;
@@ -1438,6 +1542,67 @@ function checkGuestEdit(before, after, user, info) {
 }
 // What a cell shows in an export: labels for statuses, numbers as numbers, dates as YYYY-MM-DD.
 const KSFormula = require('./public/formula.js');
+// One change to one update, matched by id in what's stored now (PATCH { $upd: [{ op, id, rid?, text? }] }), done as
+// the person sending it, like Monday's update menu: like, reply, edit or delete your own, pin to the top.
+// Guests may like, reply and edit/delete their own; pinning is for members and admins; an admin may delete any.
+// A deleted update that came from (or went to) Monday keeps its Monday id in goneMids, so the next copy doesn't bring it back.
+// Returns what to send once the change is saved: the parent's author hears about a reply, and newly @mentioned people.
+function applyUpdateOps(data, ops, user, bid, iid) {
+  const list = Array.isArray(data.updates) ? data.updates : (data.updates = []);
+  const no = msg => new HttpError(403, msg), mine = x => x && x.by === user.id, notes = [];
+  const where = `${data.name || 'an item'} · ${(boardInfo(bid) || {}).name || 'a board'}`;
+  const clean = (t, n) => String(t == null ? '' : t).replace(/\r\n/g, '\n').slice(0, n);
+  const mentionsNew = (t, old) => { const had = new Set(mentionedUsers(old).map(u => u.id)); return mentionedUsers(t).filter(u => !had.has(u.id)); };
+  for (const o of ops) {
+    if (!o || typeof o !== 'object') continue;
+    const k = list.findIndex(u => u && String(u.id || u.mid) === String(o.id));
+    if (k < 0) throw new HttpError(404, 'That update was deleted.');
+    const u = list[k] = { ...list[k] }; if (!u.id) u.id = String(u.mid);
+    const replies = u.replies = Array.isArray(u.replies) ? u.replies.map(r => ({ ...r })) : [];
+    const rk = o.rid != null ? replies.findIndex(r => r && String(r.id || r.mid) === String(o.rid)) : -1;
+    if (o.rid != null && rk < 0) throw new HttpError(404, 'That reply was deleted.');
+    const t = o.rid != null ? replies[rk] : u;
+    switch (o.op) {
+      case 'like': case 'unlike': {
+        const l = new Set(Array.isArray(t.likes) ? t.likes : []); if (o.op === 'like') l.add(user.id); else l.delete(user.id);
+        if (l.size) t.likes = [...l]; else delete t.likes; break;
+      }
+      case 'reply': {
+        const text = clean(o.text, 3000).trim(); if (!text) throw new HttpError(400, 'Write a reply first.');
+        if (replies.length >= 200) throw new HttpError(400, 'This update has too many replies. Post a new update instead.');
+        replies.push({ id: newId('r'), at: now(), by: user.id, byName: user.name, text });
+        const tell = new Map(mentionedUsers(text).map(x => [x.id, { x, k: 'mention' }]));
+        if (u.by && u.by !== user.id && u.by !== 'automation' && !tell.has(u.by)) { const a = nq.activeUsers.all().find(x => x.id === u.by); if (a) tell.set(a.id, { x: a, k: 'reply' }); }
+        for (const { x, k: kind } of tell.values()) notes.push([[x], { kind, text: kind === 'reply' ? `${user.name} replied to your update on ${where}: “${snippet(text)}”` : `${user.name} mentioned you on ${where}: “${snippet(text)}”`, board: bid, item: iid }]);
+        break;
+      }
+      case 'edit': {
+        if (!mine(t)) throw no('You can edit only your own updates.');
+        const text = clean(o.text, o.rid != null ? 3000 : 4000).trim(); if (!text) throw new HttpError(400, 'An update can’t be empty. Delete it instead.');
+        if (text === t.text) break;
+        const fresh = mentionsNew(text, t.text); t.text = text; t.editedAt = now();
+        if (fresh.length) notes.push([fresh, { kind: 'mention', text: `${user.name} mentioned you on ${where}: “${snippet(text)}”`, board: bid, item: iid }]);
+        break;
+      }
+      case 'delete': {
+        if (!mine(t) && user.role !== 'admin') throw no('You can delete only your own updates.');
+        const gone = t.mid ? String(t.mid) : '';
+        if (gone) data.goneMids = [...new Set([...(Array.isArray(data.goneMids) ? data.goneMids : []), gone])].slice(-500);
+        if (o.rid != null) replies.splice(rk, 1); else list.splice(k, 1);
+        break;
+      }
+      case 'pin': case 'unpin': {
+        if (o.rid != null) throw new HttpError(400, 'Only updates can be pinned.');
+        if (!canWrite(user)) throw no('Guests can’t pin updates.');
+        if (o.op === 'pin') { u.pinned = true; u.pinnedBy = user.id; } else { delete u.pinned; delete u.pinnedBy; }
+        break;
+      }
+      default: throw new HttpError(400, 'Unknown update change.');
+    }
+    if (!replies.length) delete u.replies;
+  }
+  return () => { for (const [users, n] of notes) try { notifyUsers(users, n, user.id); } catch (e) { console.error('notifications:', e.message); } };
+}
 // formulas, TODAY() and date rules read the workspace's day (KS_TIMEZONE), on the server and in the page alike
 KSFormula.setTimeZone(TIME_ZONE);
 function fileNames(v) { if (Array.isArray(v)) return v.filter(f => f && f.url).map(f => f.name || f.url).join(', '); return String(v || ''); }
@@ -1455,7 +1620,8 @@ function refValue(b, item, id, depth) {
     case 'date': { const dt = (item.values || {})[id + '__dt']; return v ? KSFormula.dateRef(String(v).slice(0, 10), dt, TIME_ZONE) : ''; }
     case 'item_id': return String(item.mondayId || item.id);
     case 'created': return String(item.createdAt || '').slice(0, 10);
-    default: return v == null ? '' : Array.isArray(v) ? fileNames(v) : v;
+    default: if (c.source === 'last_updated') return KSFormula.lastUpdatedRef(item, v, TIME_ZONE); // Monday's time, or a newer change made here
+      return v == null ? '' : Array.isArray(v) ? fileNames(v) : v;
   }
 }
 function formulaResult(b, item, c, depth = 0) {

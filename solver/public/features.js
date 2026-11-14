@@ -72,6 +72,12 @@
   .fx-q { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
   .fx-q .field-input { width: 100%; }
   .fx-q .sub { grid-column: 2 / 4; }
+  .fx-q-tools { display: inline-flex; align-items: center; gap: 6px; }
+  .fx-q-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .fx-q-more .fx-q-param { flex: 1 1 140px; width: auto; }
+  .fx-q-more .fx-q-if { flex: 1 1 200px; width: auto; min-width: 0; }
+  .fx-q:has(.fx-q-on:not(:checked)) .fx-q-more, .fx-q:has(.fx-q-hid:checked) .fx-q-if { display: none; }
+  @media (max-width: 780px) { .fx-q .fx-q-tools { grid-column: 2; } }
   .fx-link-out { word-break: break-all; user-select: all; font-family: var(--f-data); font-size: 12px; }
   .fx-pick { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow-y: auto; }
   @media (max-width: 780px) { .fx-search-wrap { padding: 0; align-items: stretch; } .fx-search { border-radius: 0; max-height: none; height: 100%; width: 100%; padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); } .fx-search-top { padding-top: max(12px, env(safe-area-inset-top)); } .fx-q { grid-template-columns: auto minmax(0, 1fr); } .fx-q .req { grid-column: 2; } }
@@ -408,19 +414,36 @@
       <div class="form-row"><label for="fx-fm-desc">Intro</label><input class="field-input" id="fx-fm-desc" value="${esc(e.desc || '')}" placeholder="Optional, shown under the title" style="flex:1 1 220px"></div>
       <div class="form-row"><label for="fx-fm-group">New items go to</label><select class="field-input" id="fx-fm-group">${(b.groups || []).map(g => `<option value="${esc(g.id)}" ${g.id === e.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select></div>
       <div class="form-row"><label for="fx-fm-thanks">Thank-you message</label><input class="field-input" id="fx-fm-thanks" value="${esc(e.thanks || '')}" style="flex:1 1 220px"></div>
-      <p>Pick the questions. Each one fills a column. The name question is always asked.</p>
-      <div style="display:flex;flex-direction:column;gap:6px">${ordered.map(c => { const q = inForm.get(c.id), on = !!q || c.id === 'name'; return `<div class="fx-q" data-fx-qcol="${esc(c.id)}">
+      <div class="form-row"><label for="fx-fm-redirect">After sending, go to</label><input class="field-input" id="fx-fm-redirect" type="url" value="${esc(e.redirect || '')}" placeholder="Optional https:// page instead of the thank-you message" style="flex:1 1 220px"></div>
+      <div class="form-row"><label for="fx-fm-color">Colour</label><input type="color" id="fx-fm-color" value="${esc(e.color || '#ffffff')}" aria-label="Button colour" style="width:44px;height:36px;padding:0;border:0;background:none">
+        <label class="pop-check"><input type="checkbox" id="fx-fm-color-on" ${e.color ? 'checked' : ''}>Use it</label>
+        <label for="fx-fm-logo">Logo</label><input class="field-input" id="fx-fm-logo" type="url" value="${esc(e.logo || '')}" placeholder="Optional https:// image link" style="flex:1 1 180px"></div>
+      <p>Pick the questions. Each one fills a column. The name question is always asked. <b>Hidden</b> questions aren’t shown: they’re filled from the link, e.g. <code>…/f/…?campaign=spring</code>, so you can tell which ad or page a lead came from. A shown question also starts with the link’s value.</p>
+      <div style="display:flex;flex-direction:column;gap:6px">${ordered.map((c, i) => { const q = inForm.get(c.id), on = !!q || c.id === 'name';
+        // "only if": an earlier, shown, always-asked choice question in the form
+        const srcs = ordered.slice(0, i).map(x => ({ x, q: inForm.get(x.id) })).filter(({ x, q: sq }) => sq && !sq.hidden && !sq.showIf && ['status', 'dropdown', 'checkbox'].includes(x.type));
+        const opts = srcs.flatMap(({ x, q: sq }) => x.type === 'checkbox' ? [[x.id, 'checked', `${sq.q || x.title} is ticked`]] : x.type === 'status' ? (x.labels || []).filter(l => !l.hidden && l.label && l.label !== '(blank)').map(l => [x.id, l.id, `${sq.q || x.title} is ${l.label}`]) : (x.options || []).map(o => [x.id, o, `${sq.q || x.title} is ${o}`]));
+        const cur = q && q.showIf ? q.showIf.col + '|' + q.showIf.val : '';
+        return `<div class="fx-q" data-fx-qcol="${esc(c.id)}">
         <input type="checkbox" class="fx-q-on" ${on ? 'checked' : ''} ${c.id === 'name' ? 'disabled' : ''} aria-label="Ask ${esc(c.title)}">
         <input class="field-input fx-q-label" value="${esc(q ? q.q || c.title : c.title)}" aria-label="Question for ${esc(c.title)}">
-        <label class="pop-check req"><input type="checkbox" class="fx-q-req" ${(q && q.required) || c.id === 'name' ? 'checked' : ''} ${c.id === 'name' ? 'disabled' : ''}>Required</label>
-        <input class="field-input fx-q-desc sub" value="${esc(q ? q.desc || '' : '')}" placeholder="Help text (optional) · ${esc(c.title)}, ${esc(c.type)}" aria-label="Help text for ${esc(c.title)}"></div>`; }).join('')}</div>
+        <span class="fx-q-tools"><label class="pop-check req"><input type="checkbox" class="fx-q-req" ${(q && q.required) || c.id === 'name' ? 'checked' : ''} ${c.id === 'name' ? 'disabled' : ''}>Required</label>${q && i > 0 ? `<button class="icon-btn" data-fx="form-up" data-col="${esc(c.id)}" aria-label="Move ${esc(c.title)} up" title="Move up">↑</button>` : ''}</span>
+        <input class="field-input fx-q-desc sub" value="${esc(q ? q.desc || '' : '')}" placeholder="Help text (optional) · ${esc(c.title)}, ${esc(c.type)}" aria-label="Help text for ${esc(c.title)}">
+        ${c.id === 'name' ? '' : `<div class="sub fx-q-more"><label class="pop-check"><input type="checkbox" class="fx-q-hid" ${q && q.hidden ? 'checked' : ''}>Hidden, from the link</label>
+          <input class="field-input fx-q-param" value="${esc((q && q.param) || '')}" placeholder="link name, e.g. ${esc(c.title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'campaign')}" aria-label="Link name for ${esc(c.title)}">
+          ${opts.length || cur ? `<select class="field-input fx-q-if" aria-label="When to ask ${esc(c.title)}"><option value="">Always ask</option>${opts.map(([col, val, lab]) => `<option value="${esc(col + '|' + val)}" ${cur === col + '|' + val ? 'selected' : ''}>Only if ${esc(lab)}</option>`).join('')}</select>` : ''}</div>`}</div>`; }).join('')}</div>
       ${m.err ? `<div class="rule"><div class="rule-text">${esc(m.err)}</div></div>` : ''}
       <div class="form-row"><button class="btn primary" data-fx="form-save">${e.id ? 'Save form' : 'Create form'}</button><button class="btn" data-fx="form-back">Back</button></div>`;
   }
   function readForm() {
-    const qs = [...layer.querySelectorAll('[data-fx-qcol]')].filter(r => r.querySelector('.fx-q-on').checked).map(r => ({ col: r.dataset.fxQcol, q: r.querySelector('.fx-q-label').value.trim(), desc: r.querySelector('.fx-q-desc').value.trim(), required: r.dataset.fxQcol === 'name' || r.querySelector('.fx-q-req').checked }));
+    const qs = [...layer.querySelectorAll('[data-fx-qcol]')].filter(r => r.querySelector('.fx-q-on').checked).map(r => {
+      const hid = r.querySelector('.fx-q-hid'), par = r.querySelector('.fx-q-param'), cond = (r.querySelector('.fx-q-if') || {}).value || '', cut = cond.indexOf('|');
+      return { col: r.dataset.fxQcol, q: r.querySelector('.fx-q-label').value.trim(), desc: r.querySelector('.fx-q-desc').value.trim(), required: r.dataset.fxQcol === 'name' || r.querySelector('.fx-q-req').checked,
+        hidden: !!(hid && hid.checked), param: par ? par.value.trim() : '', showIf: cut > 0 ? { col: cond.slice(0, cut), val: cond.slice(cut + 1) } : null };
+    });
     const v = id => (document.getElementById(id) || {}).value || '';
-    return { title: v('fx-fm-title').trim(), desc: v('fx-fm-desc').trim(), group: v('fx-fm-group'), thanks: v('fx-fm-thanks').trim(), questions: qs };
+    return { title: v('fx-fm-title').trim(), desc: v('fx-fm-desc').trim(), group: v('fx-fm-group'), thanks: v('fx-fm-thanks').trim(), questions: qs,
+      redirect: v('fx-fm-redirect').trim(), logo: v('fx-fm-logo').trim(), color: (document.getElementById('fx-fm-color-on') || {}).checked ? v('fx-fm-color') : '' };
   }
   function loadForms() { const m = M; api('GET', '/api/x/forms?board=' + encodeURIComponent(m.board)).then(l => { if (M === m) { m.list = l; renderModal(); } }).catch(e => { if (M === m) { m.err = e.message; renderModal(); } }); }
   function loadTemplates() { const m = M; api('GET', '/api/x/templates').then(l => { if (M === m) { m.list = l; renderModal(); } }).catch(e => { if (M === m) { m.err = e.message; renderModal(); } }); }
@@ -513,6 +536,11 @@
       case 'form-monday': { const m = M; api('POST', '/api/x/forms', { board: m.board, fromMonday: true }).then(f => { m.list = null; loadForms(); m.edit = f; renderModal(); toast('Made a form from the Monday form. Check it, then share the link.'); }).catch(err => { m.err = err.message; renderModal(); }); break; }
       case 'form-edit': { const f = (M.list || []).find(x => x.id === t.dataset.id); if (f) { M.edit = JSON.parse(JSON.stringify(f)); M.err = ''; renderModal(); } break; }
       case 'form-back': M.edit = null; M.err = ''; renderModal(); break;
+      case 'form-up': { // keep what's typed, then swap this question with the one above it
+        const m = M; if (!m.edit) break; const cur = readForm(), id = m.edit.id, qs = cur.questions, i = qs.findIndex(x => x.col === t.dataset.col);
+        if (i > 0) { [qs[i - 1], qs[i]] = [qs[i], qs[i - 1]]; if (qs[i - 1].showIf && qs[i - 1].showIf.col === qs[i].col) qs[i - 1].showIf = null; }
+        m.edit = { ...m.edit, ...cur, id }; renderModal(); break;
+      }
       case 'form-save': {
         const m = M, body = readForm(); if (m.saving) break; m.saving = true; // a second click while the first is on its way makes no second form
         (m.edit.id ? api('PATCH', '/api/x/forms/' + m.edit.id, body) : api('POST', '/api/x/forms', { board: m.board, ...body })).then(() => { m.saving = false; m.edit = null; m.err = ''; toast('Form saved'); loadForms(); renderModal(); }).catch(err => { m.saving = false; m.err = err.message; renderModal(); });

@@ -198,6 +198,19 @@
   .vx-tbl tr[data-open] { cursor:pointer; } .vx-tbl tr[data-open]:hover td { background:rgba(255,255,255,.04); }
   .vx-scroll { overflow:auto; max-height:360px; }
   .vx-wf { display:flex; flex-direction:column; gap:12px; }
+  .vx-calh { display:flex; align-items:center; gap:6px; } .vx-calh b { font-size:14px; font-weight:600; min-width:84px; text-align:center; }
+  .vx-cal { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:3px; }
+  .vx-cwd { font-size:11px; color:var(--muted); text-align:center; padding:2px 0; }
+  .vx-cday { min-height:64px; border-radius:8px; padding:3px; background:rgba(127,127,127,.06); display:flex; flex-direction:column; gap:2px; min-width:0; }
+  .vx-cday.out { background:none; } .vx-cday.past { opacity:.6; } .vx-cday.today { outline:2px solid #3987e5; outline-offset:-2px; opacity:1; }
+  .vx-cnum { font-size:11px; color:var(--muted); font-family:var(--f-data); }
+  .vx-cchip { all:unset; box-sizing:border-box; cursor:pointer; font-size:11px; line-height:1.3; padding:1px 5px; border-radius:5px; border-left:3px solid var(--c); background:rgba(127,127,127,.12); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+  .vx-cchip:hover { background:rgba(127,127,127,.22); } .vx-cchip:focus-visible { outline:2px solid #3987e5; }
+  .vx-cmore { all:unset; cursor:pointer; font-size:10.5px; color:var(--muted); padding-left:4px; } .vx-cmore:hover { color:var(--text, inherit); text-decoration:underline; } .vx-cmore:focus-visible { outline:2px solid #3987e5; }
+  .vx-agenda { display:flex; flex-direction:column; gap:8px; max-height:420px; overflow:auto; }
+  .vx-aday { display:grid; grid-template-columns:78px minmax(0, 1fr); gap:8px; align-items:start; } .vx-aday.past { opacity:.6; }
+  .vx-aday > div { display:flex; flex-wrap:wrap; gap:4px; min-width:0; } .vx-aday .vx-cchip { font-size:13px; padding:6px 9px; min-height:32px; display:inline-flex; align-items:center; }
+  .vx-adate { font-size:12px; color:var(--muted); padding-top:6px; font-family:var(--f-data); } .vx-aday.today .vx-adate { color:#3987e5; font-weight:600; }
   .vx-boards { display:flex; flex-wrap:wrap; gap:4px; max-height:180px; overflow:auto; border:1px solid var(--line); border-radius:14px; padding:6px; }
   `;
   const style = document.createElement('style'); style.textContent = CSS; document.head.appendChild(style);
@@ -209,6 +222,7 @@
     const { b, item } = r, v = item.values || {};
     if (by.kind === 'group') { const g = b.groups.find(x => x.id === item.group); return [g ? { key: g.name, label: g.name, color: g.color } : { key: '∅', label: 'No group', color: '#6b7280' }]; }
     if (by.kind === 'status') { const c = findCol(b, by.col, ['status']); const l = c && A.labelOf(c, v[c.id]); return [l ? { key: l.label.toLowerCase(), label: l.label, color: l.color, order: (c.labels || []).indexOf(l) } : { key: '∅', label: 'No status', color: '#6b7280', order: 999 }]; }
+    if (by.kind === 'person' && by.col === '__board') return [{ key: b.id, label: String(b.name).replace(/\s*(Leads|CRM)\s*$/i, '').trim() || b.name }]; // one board per rep (DebtSolvers), so the board is the rep
     if (by.kind === 'person') { const c = findCol(b, by.col, ['person']); const ps = c ? A.splitPeople(v[c.id]) : []; return ps.length ? ps.map(p => ({ key: p.toLowerCase(), label: p })) : [{ key: '∅', label: 'Unassigned', color: '#6b7280' }]; }
     if (by.kind === 'date') {
       const c = by.col === '__created' ? null : findCol(b, by.col, ['date']); const d = c ? dn(v[c.id]) : by.col === '__created' ? dn(String(item.createdAt || '').slice(0, 10)) : null;
@@ -715,7 +729,23 @@
   // ================= Dashboards =================
   const D = { list: null, cur: null, err: '', cache: {}, modal: null, confirm: null, loading: false };
   try { D.cur = localStorage.getItem('ks-dash') || null; } catch (e) {}
-  const WT = [['number', 'Number'], ['chart', 'Chart'], ['table', 'Table of items'], ['battery', 'Progress by status'], ['leaderboard', 'Leaderboard by person']];
+  const WT = [['number', 'Number'], ['chart', 'Chart'], ['table', 'Table of items'], ['battery', 'Progress by status'], ['leaderboard', 'Leaderboard by person'], ['calendar', 'Calendar']];
+  // widget filters can also use the item's group (DebtSolvers boards keep the pipeline stage in groups) and a date range
+  const GROUP = '__group', CREATED = '__created';
+  const localDn = iso => { const t = Date.parse(iso || ''); if (!(t > 0)) return null; const d = new Date(t); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5; };
+  const RANGES = [['', 'Any time'], ['today', 'Today'], ['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['last30', 'Last 30 days'], ['quarter', 'This quarter'], ['year', 'This year'], ['next7', 'Next 7 days'], ['overdue', 'Before today']];
+  function rangeOf(r) { // [first day, last day] as day numbers, in the viewer's local calendar (weeks start Monday)
+    const t = todayDn(), d = new Date(t * 864e5), y = d.getUTCFullYear(), m = d.getUTCMonth(), md = (yy, mm) => Date.UTC(yy, mm, 1) / 864e5, w = weekStart(t);
+    switch (r) {
+      case 'today': return [t, t]; case 'week': return [w, w + 6]; case 'lastweek': return [w - 7, w - 1];
+      case 'month': return [md(y, m), md(y, m + 1) - 1]; case 'lastmonth': return [md(y, m - 1), md(y, m) - 1]; case 'last30': return [t - 29, t];
+      case 'quarter': { const q = m - m % 3; return [md(y, q), md(y, q + 3) - 1]; } case 'year': return [md(y, 0), md(y + 1, 0) - 1];
+      case 'next7': return [t, t + 6]; case 'overdue': return [-1e9, t - 1];
+    }
+    return null;
+  }
+  const CALCS = [['sum', 'Sum'], ['avg', 'Average'], ['median', 'Median'], ['min', 'Lowest'], ['max', 'Highest']];
+  const calOff = {}, calExp = {}; // calendar widget month offsets and the day opened with "+N more" (not saved)
   async function loadDashes() {
     if (D.loading) return; D.loading = true;
     try { D.list = await KS.api('GET', '/api/dashboards'); D.err = ''; } catch (e) { D.list = D.list || []; D.err = e.message || 'Couldn’t load dashboards.'; }
@@ -747,10 +777,15 @@
       if (!hit || hit.p) { out.loading = true; boardItems(bid).then(() => mountWidgets()); continue; }
       if (hit.err) { out.hidden++; continue; }
       out.boards.push(b);
-      const fc = w.filter && w.filter.col ? findCol(b, w.filter.col, ['status']) : null;
+      const byGroup = w.filter && w.filter.col === GROUP, fc = w.filter && w.filter.col && !byGroup ? findCol(b, w.filter.col, ['status']) : null;
+      const fl = ((w.filter && w.filter.labels) || []).map(x => x.toLowerCase());
+      const rg = w.when && w.when.range ? rangeOf(w.when.range) : null, wc = rg && w.when.col !== CREATED ? findCol(b, w.when.col, ['date']) : null;
       for (const item of hit.items) {
-        if (fc) { const l = A.labelOf(fc, (item.values || {})[fc.id]); if (!(w.filter.labels || []).map(x => x.toLowerCase()).includes(String(l ? l.label : '').toLowerCase())) continue; }
+        if (w.filter && w.filter.col && !fl.length) { /* a filter column with nothing ticked yet filters nothing (as in Monday), instead of hiding every item */ }
+        else if (byGroup) { const g = b.groups.find(x => x.id === item.group); if (!fl.includes(String(g ? g.name : '').toLowerCase())) continue; }
+        else if (fc) { const l = A.labelOf(fc, (item.values || {})[fc.id]); if (!fl.includes(String(l ? l.label : '').toLowerCase())) continue; }
         else if (w.filter && w.filter.col) continue;
+        if (rg) { const d = wc ? dn((item.values || {})[wc.id]) : w.when.col === CREATED ? localDn(item.createdAt) : null; if (d == null || d < rg[0] || d > rg[1]) continue; }
         out.rows.push({ b, item });
       }
     }
@@ -767,10 +802,22 @@
     const mc = w.measure && w.measure.kind === 'sum' ? R.boards.map(b => findCol(b, w.measure.col, ['number', 'formula'])).find(Boolean) : null;
     const f = mc ? v => fmtVal(mc, v) : fmtN;
     const measure = mc ? { kind: 'sum', col: w.measure.col } : { kind: 'count' };
-    if (w.type === 'number') { const agg = aggregate(R.rows, { kind: 'all' }, measure); return `<div class="vx-big">${esc(f(agg.total))}</div><span class="vx-note">${mc ? 'Sum of ' + esc(mc.title) + ' · ' : ''}${R.rows.length.toLocaleString('en-CA')} item${R.rows.length === 1 ? '' : 's'} on ${R.boards.length} board${R.boards.length === 1 ? '' : 's'}</span>${note}`; }
+    if (w.type === 'number') {
+      const calc = mc && CALCS.some(c => c[0] === w.calc) ? w.calc : 'sum';
+      let val;
+      if (calc === 'sum') val = aggregate(R.rows, { kind: 'all' }, measure).total;
+      else { // blanks don't count toward an average, median, lowest or highest
+        const vs = R.rows.map(r => { const c = findCol(r.b, w.measure.col, ['number', 'formula']); if (!c) return null; if (c.type !== 'formula') { const raw = (r.item.values || {})[c.id]; if (raw === '' || raw == null || !isFinite(Number(raw))) return null; } return numVal(r.b, r.item, c); }).filter(v => v != null).sort((a, b) => a - b);
+        val = !vs.length ? 0 : calc === 'avg' ? vs.reduce((s, v) => s + v, 0) / vs.length : calc === 'min' ? vs[0] : calc === 'max' ? vs[vs.length - 1] : (vs.length % 2 ? vs[(vs.length - 1) / 2] : (vs[vs.length / 2 - 1] + vs[vs.length / 2]) / 2);
+      }
+      const goal = Number(w.goal) > 0 ? Number(w.goal) : 0, pc = goal ? Math.round(val / goal * 100) : 0;
+      const bar = goal ? `<div class="vx-batt" role="img" aria-label="${pc}% of the goal"><span style="width:${Math.min(100, pc)}%;background:${pc >= 100 ? STATUS.good : '#3987e5'}"></span></div><div class="vx-note">${pc}% of the ${esc(f(goal))} goal${pc >= 100 ? ' · reached' : ' · ' + esc(f(Math.max(0, goal - val))) + ' to go'}</div>` : '';
+      return `<div class="vx-big">${esc(f(val))}</div>${bar}<span class="vx-note">${mc ? esc((CALCS.find(c => c[0] === calc) || [, 'Sum'])[1]) + ' of ' + esc(mc.title) + ' · ' : ''}${R.rows.length.toLocaleString('en-CA')} item${R.rows.length === 1 ? '' : 's'} on ${R.boards.length} board${R.boards.length === 1 ? '' : 's'}</span>${note}`;
+    }
     if (w.type === 'chart') { const by = w.by || { kind: 'group' }; const agg = aggregate(R.rows, by, measure, w.chart === 'stacked' ? (w.stack || { kind: 'group' }) : null); return chartSvg(agg, w.chart || 'bar', W, f, { timeAxis: by.kind === 'date', mono: by.kind === 'date', height: 200 }) + note; }
     if (w.type === 'battery') {
-      const agg = aggregate(R.rows, { kind: 'status', col: w.statusCol }, { kind: 'count' }); const tot = agg.total || 1;
+      const agg = aggregate(R.rows, w.statusCol === GROUP ? { kind: 'group' } : { kind: 'status', col: w.statusCol }, { kind: 'count' }); const tot = agg.total || 1;
+      if (w.statusCol === GROUP) { const gi = l => Math.min(...R.boards.map(b => { const i = b.groups.findIndex(g => g.name === l); return i < 0 ? 999 : i; })); agg.cats.sort((x, y) => gi(x.label) - gi(y.label)); } // pipeline order, not biggest first
       // whole words only, and not when negated: "Not done", "Unpaid", "Won’t sign" aren't done
       const done = agg.cats.filter(c => /\b(done|funded|closed|complete|completed|won|paid|signed|approved)\b/i.test(c.label) && !/\b(not|no|non|never)\b|n['’]t\b/i.test(c.label)).reduce((s, c) => s + c.value, 0);
       return `<div style="display:flex;align-items:baseline;gap:10px"><div class="vx-big" style="font-size:38px">${Math.round(done / tot * 100)}%</div><span class="vx-note">done (${esc(fmtN(done))} of ${esc(fmtN(agg.total))})</span></div>
@@ -780,6 +827,24 @@
     if (w.type === 'leaderboard') {
       const agg = aggregate(R.rows, { kind: 'person', col: w.personCol }, measure); const list = agg.cats.filter(c => c.key !== '∅' && c.key !== '__other').slice(0, 10), max = Math.max(1, ...list.map(c => c.value));
       return `<div class="vx-lb">${list.map((c, i) => `<div class="vx-lbr"><span class="rank">${i + 1}</span><span class="av" style="background:${A.hue(c.label)};margin:0">${esc(A.initials(c.label))}</span><span class="nm">${esc(c.label)}</span><b style="font-family:var(--f-data);font-weight:500">${esc(f(c.value))}</b><span></span><span></span><span class="track"><span style="width:${(c.value / max * 100).toFixed(1)}%"></span></span></div>`).join('') || '<p class="vx-note">No one is assigned yet.</p>'}</div>${note}`;
+    }
+    if (w.type === 'calendar') { // Monday's Calendar widget: a month of items by a date column (follow-ups, due dates)
+      const t = todayDn(), now = new Date(t * 864e5), off = calOff[w.id] || 0, y = now.getUTCFullYear(), mo = now.getUTCMonth() + off;
+      const first = Date.UTC(y, mo, 1) / 864e5, last = Date.UTC(y, mo + 1, 1) / 864e5 - 1, fm = new Date(first * 864e5);
+      const byDay = new Map(); let n = 0;
+      for (const r of R.rows) { const c = findCol(r.b, w.dateCol, ['date']), d = c ? dn((r.item.values || {})[c.id]) : null; if (d == null || d < first || d > last) continue; if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(r); n++; }
+      const col = r => { const g = r.b.groups.find(x => x.id === r.item.group); return g && g.color ? g.color : '#3987e5'; };
+      const chip = r => `<button class="vx-cchip" data-open="${esc(r.b.id)}|${esc(r.item.id)}" title="${esc(r.item.name)}${R.boards.length > 1 ? ' · ' + esc(r.b.name) : ''}" style="--c:${esc(col(r))}">${esc(r.item.name || 'Untitled')}</button>`;
+      const head = `<div class="vx-calh"><button class="icon-btn" data-vx="cal-nav" data-w="${esc(w.id)}" data-d="-1" aria-label="Previous month">‹</button><b>${MON[fm.getUTCMonth()]} ${fm.getUTCFullYear()}</b><button class="icon-btn" data-vx="cal-nav" data-w="${esc(w.id)}" data-d="1" aria-label="Next month">›</button>${off ? `<button class="icon-btn" data-vx="cal-nav" data-w="${esc(w.id)}" data-d="0">Today</button>` : ''}<span class="vx-note" style="margin-left:auto">${n} item${n === 1 ? '' : 's'}</span></div>`;
+      if (!w.dateCol) return head + '<p class="vx-note">Pick a date column (Edit).</p>' + note;
+      if (W < 520) { // a phone: an agenda of the days that have something
+        const days = [...byDay.keys()].sort((a, b) => a - b);
+        return head + (days.length ? `<div class="vx-agenda">${days.map(d => `<div class="vx-aday${d === t ? ' today' : ''}${d < t ? ' past' : ''}"><span class="vx-adate">${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(d * 864e5).getUTCDay()]} ${short(d)}</span><div>${byDay.get(d).slice(0, 12).map(chip).join('')}${byDay.get(d).length > 12 ? `<span class="vx-note">+${byDay.get(d).length - 12} more</span>` : ''}</div></div>`).join('')}</div>` : `<p class="vx-note">Nothing on ${esc(w.dateCol)} this month.</p>`) + note;
+      }
+      const lead = (new Date(first * 864e5).getUTCDay() + 6) % 7, cells = [];
+      for (let i = 0; i < lead; i++) cells.push('<div class="vx-cday out"></div>');
+      for (let d = first; d <= last; d++) { const its = byDay.get(d) || []; cells.push(`<div class="vx-cday${d === t ? ' today' : ''}${d < t ? ' past' : ''}"><span class="vx-cnum">${new Date(d * 864e5).getUTCDate()}</span>${(calExp[w.id] === d ? its : its.slice(0, 3)).map(chip).join('')}${its.length > 3 ? `<button class="vx-cmore" data-vx="cal-more" data-w="${esc(w.id)}" data-day="${d}" aria-expanded="${calExp[w.id] === d}">${calExp[w.id] === d ? 'Show less' : `+${its.length - 3} more`}</button>` : ''}</div>`); }
+      return head + `<div class="vx-cal"><div class="vx-cwd">Mon</div><div class="vx-cwd">Tue</div><div class="vx-cwd">Wed</div><div class="vx-cwd">Thu</div><div class="vx-cwd">Fri</div><div class="vx-cwd">Sat</div><div class="vx-cwd">Sun</div>${cells.join('')}</div>` + note;
     }
     if (w.type === 'table') {
       const dateT = w.sortCol; const sorted = R.rows.slice().sort((x, y) => { const k = r => { const c = dateT && findCol(r.b, dateT, ['date']); return String((c ? (r.item.values || {})[c.id] : r.item.createdAt) || ''); }; return k(y).localeCompare(k(x)); }).slice(0, Number(w.limit) || 25);
@@ -802,7 +867,7 @@
     const chips = D.list.map(x => `<button class="tab" data-vx="dash-pick" data-id="${esc(x.id)}" aria-pressed="${x.id === D.cur}">${esc(x.name)}${x.shared ? ' · shared' : ''}</button>`).join('');
     const top = `<div class="home-top"><div><p class="eyebrow">Numbers across your boards</p><h1>Dashboards</h1></div></div>
       <div class="vx-dtabs">${chips ? `<div class="tabs" style="flex-wrap:wrap">${chips}</div>` : ''}<button class="btn primary" data-vx="dash-new">+ New dashboard</button></div>${D.err ? `<p class="vx-note">${esc(D.err)}</p>` : ''}`;
-    if (!d) return `<div class="vx-dash">${top}<div class="empty"><h3>No dashboards yet</h3>Make one, then add numbers, charts, tables, progress bars and leaderboards from any boards you can see.</div></div>`;
+    if (!d) return `<div class="vx-dash">${top}<div class="empty"><h3>No dashboards yet</h3>Make one, then add numbers, charts, tables, progress bars, leaderboards and calendars from any boards you can see.</div></div>`;
     pending.length = 0; pending.push(mountWidgets); queueMicrotask(flush);
     const tools = own ? `<input class="search" data-vx-dname value="${esc(d.name)}" aria-label="Dashboard name" style="width:220px;font-weight:600">
       <button class="toggle" data-vx="dash-share" aria-pressed="${!!d.shared}" title="Shared dashboards are visible to the whole team; each person only sees numbers from boards they can open">${d.shared ? 'Shared with the team' : 'Only me'}</button>
@@ -812,9 +877,9 @@
     const ws = (d.widgets || []).map((w, i) => `<section class="vx-w glass ${w.size === 'wide' ? 'wide' : ''}" aria-label="${esc(w.title || 'Widget')}"><div class="vx-wh"><h3 title="${esc(w.title)}">${esc(w.title || WT.find(t => t[0] === w.type)[1])}</h3>
         ${own ? `<button class="icon-btn vx-wmove" data-vx="w-move" data-i="${i}" data-d="-1" aria-label="Move earlier" title="Move earlier" ${i === 0 ? 'disabled' : ''}>‹</button><button class="icon-btn vx-wmove" data-vx="w-move" data-i="${i}" data-d="1" aria-label="Move later" title="Move later" ${i === (d.widgets || []).length - 1 ? 'disabled' : ''}>›</button><button class="icon-btn" data-vx="w-edit" data-i="${i}">Edit</button><button class="icon-btn" data-vx="w-del" data-i="${i}">${D.confirm === 'w:' + w.id ? 'Sure?' : 'Remove'}</button>` : ''}</div>
         <div class="vx-chart" data-wbody="${esc(w.id)}"><p class="vx-note">Loading…</p></div>
-        <span class="vx-note">${esc((w.boards || []).map(id => (A.S.boards.find(x => x.id === id) || {}).name).filter(Boolean).slice(0, 3).join(', '))}${(w.boards || []).length > 3 ? ' and more' : ''}</span></section>`).join('');
+        <span class="vx-note">${esc((w.boards || []).map(id => (A.S.boards.find(x => x.id === id) || {}).name).filter(Boolean).slice(0, 3).join(', '))}${(w.boards || []).length > 3 ? ' and more' : ''}${w.type !== 'calendar' && w.when && w.when.range ? ' · ' + esc((RANGES.find(x => x[0] === w.when.range) || [, ''])[1]) + ' by ' + esc(w.when.col === CREATED ? 'created date' : w.when.col) : ''}${w.filter && w.filter.col && (w.filter.labels || []).length ? ' · ' + esc(trunc((w.filter.labels || []).join(', '), 40)) : ''}</span></section>`).join('');
     return `<div class="vx-dash">${top}<div class="form-row">${tools}</div>
-      <div class="vx-grid">${ws || `<div class="empty" style="grid-column:1/-1"><h3>Empty dashboard</h3>${own ? 'Press “+ Add widget” to add a number, chart, table, progress bar or leaderboard.' : 'Nothing here yet.'}</div>`}</div></div>`;
+      <div class="vx-grid">${ws || `<div class="empty" style="grid-column:1/-1"><h3>Empty dashboard</h3>${own ? 'Press “+ Add widget” to add a number, chart, table, progress bar, leaderboard or calendar.' : 'Nothing here yet.'}</div>`}</div></div>`;
   }
   // ---- widget editor (own overlay so the page's re-renders don't close it) ----
   const layer = document.createElement('div'); layer.id = 'vx-layer'; document.body.appendChild(layer);
@@ -825,9 +890,9 @@
     const colSel = (k, types, cur, none) => `<select class="field-input" data-wf="${k}">${none ? opt('', none, cur) : ''}${colTitles(boards, types).map(c => opt(c.title, c.title + (c.n < boards.length ? ` (${c.n} of ${boards.length} boards)` : ''), cur)).join('')}</select>`;
     const measure = `<div class="form-row"><label>Measure</label><select class="field-input" data-wf="measure">${opt('count', 'Count items', w.measure && w.measure.kind === 'sum' ? 'x' : 'count')}${colTitles(boards, ['number', 'formula']).map(c => opt('sum:' + c.title, 'Sum of ' + c.title, w.measure && w.measure.kind === 'sum' ? 'sum:' + w.measure.col : '')).join('')}</select></div>`;
     const byVal = w.by ? (w.by.kind === 'group' ? 'group' : w.by.kind + ':' + (w.by.col || '') + (w.by.unit ? ':' + w.by.unit : '')) : 'group';
-    const byOpts = [...colTitles(boards, ['status']).map(c => ['status:' + c.title, 'By ' + c.title]), ['group', 'By group'], ...colTitles(boards, ['person']).map(c => ['person:' + c.title, 'By ' + c.title]),
+    const byOpts = [...colTitles(boards, ['status']).map(c => ['status:' + c.title, 'By ' + c.title]), ['group', 'By group'], ...colTitles(boards, ['person']).map(c => ['person:' + c.title, 'By ' + c.title]), ...(boards.length > 1 ? [['person:__board', 'By board (rep)']] : []),
       ...colTitles(boards, ['date']).flatMap(c => [['date:' + c.title + ':month', `By ${c.title} (month)`], ['date:' + c.title + ':week', `By ${c.title} (week)`]]), ['date:__created:month', 'By created (month)']];
-    const flabels = w.filter && w.filter.col ? [...new Set(boards.flatMap(b => { const c = findCol(b, w.filter.col, ['status']); return c ? (c.labels || []).map(l => l.label) : []; }))] : [];
+    const flabels = w.filter && w.filter.col ? [...new Set(boards.flatMap(b => { if (w.filter.col === GROUP) return (b.groups || []).map(g => g.name); const c = findCol(b, w.filter.col, ['status']); return c ? (c.labels || []).map(l => l.label) : []; }))] : [];
     const q = (m.q || '').toLowerCase();
     const fa = layer.contains(document.activeElement) ? document.activeElement : null, fsel = fa && fa.dataset && fa.dataset.wf ? `[data-wf="${fa.dataset.wf}"]${fa.value && fa.type === 'checkbox' ? `[value="${window.CSS.escape(fa.value)}"]` : ''}` : '';
     queueMicrotask(() => { if (!D.modal || layer.contains(document.activeElement)) return; const el = (fsel && layer.querySelector(fsel)) || layer.querySelector('.modal select, .modal input'); if (el) el.focus(); });
@@ -840,14 +905,19 @@
           <p class="vx-note" style="margin-top:6px">Everyone who opens this dashboard only sees numbers from the boards they’re allowed to see.</p></div>
         ${boards.length ? `
         ${['number', 'chart', 'leaderboard'].includes(w.type) ? measure : ''}
+        ${w.type === 'number' ? `<div class="form-row">${w.measure && w.measure.kind === 'sum' ? `<label>Show</label><select class="field-input" data-wf="calc">${CALCS.map(([v, l]) => opt(v, l, w.calc || 'sum')).join('')}</select>` : ''}<label>Goal</label><input class="field-input" data-wf="goal" type="number" min="0" step="any" inputmode="decimal" value="${esc(w.goal || '')}" placeholder="optional, e.g. 20" style="width:150px"></div>` : ''}
+        ${w.type === 'calendar' ? `<div class="form-row"><label>Date column</label>${colSel('dateCol', ['date'], w.dateCol, '')}</div>` : ''}
         ${w.type === 'chart' ? `<div class="form-row"><label>Chart</label><select class="field-input" data-wf="chart">${[['bar', 'Bar'], ['stacked', 'Stacked bar'], ['pie', 'Pie'], ['line', 'Line']].map(([v, l]) => opt(v, l, w.chart || 'bar')).join('')}</select>
           <select class="field-input" data-wf="by">${byOpts.map(([v, l]) => opt(v, l, byVal)).join('')}</select>
           ${w.chart === 'stacked' ? `<select class="field-input" data-wf="stack">${opt('group', 'Stack by group', w.stack && w.stack.kind === 'status' ? 'x' : 'group')}${colTitles(boards, ['status']).map(c => opt('status:' + c.title, 'Stack by ' + c.title, w.stack && w.stack.kind === 'status' ? 'status:' + w.stack.col : '')).join('')}</select>` : ''}</div>` : ''}
-        ${w.type === 'battery' || w.type === 'table' ? `<div class="form-row"><label>Status column</label>${colSel('statusCol', ['status'], w.statusCol, w.type === 'table' ? 'None' : '')}</div>` : ''}
-        ${w.type === 'leaderboard' || w.type === 'table' ? `<div class="form-row"><label>Person column</label>${colSel('personCol', ['person'], w.personCol, w.type === 'table' ? 'None' : '')}</div>` : ''}
+        ${w.type === 'battery' ? `<div class="form-row"><label>Progress by</label><select class="field-input" data-wf="statusCol">${colTitles(boards, ['status']).map(c => opt(c.title, c.title + (c.n < boards.length ? ` (${c.n} of ${boards.length} boards)` : ''), w.statusCol)).join('')}${opt(GROUP, 'Group (pipeline stage)', w.statusCol)}</select></div>` : ''}
+        ${w.type === 'table' ? `<div class="form-row"><label>Status column</label>${colSel('statusCol', ['status'], w.statusCol, 'None')}</div>` : ''}
+        ${w.type === 'leaderboard' ? `<div class="form-row"><label>Rank by</label><select class="field-input" data-wf="personCol">${colTitles(boards, ['person']).map(c => opt(c.title, c.title + (c.n < boards.length ? ` (${c.n} of ${boards.length} boards)` : ''), w.personCol)).join('')}${opt('__board', 'Board (each rep’s own board)', w.personCol)}</select></div>` : ''}
+        ${w.type === 'table' ? `<div class="form-row"><label>Person column</label>${colSel('personCol', ['person'], w.personCol, 'None')}</div>` : ''}
         ${w.type === 'table' ? `<div class="form-row"><label>Newest by</label>${colSel('sortCol', ['date'], w.sortCol, 'Created date')}<label>Rows</label><select class="field-input" data-wf="limit">${[10, 25, 50, 100].map(n => opt(n, n, w.limit || 25)).join('')}</select></div>` : ''}
-        <div class="form-row"><label>Only items where</label>${colSel('fcol', ['status'], w.filter && w.filter.col, 'Every item (no filter)')}</div>
-        ${flabels.length ? `<div class="form-row">${flabels.map(l => `<label class="pop-check" style="padding:2px 6px"><input type="checkbox" data-wf="flabel" value="${esc(l)}" ${(w.filter.labels || []).includes(l) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>` : ''}
+        <div class="form-row"><label>Only items where</label><select class="field-input" data-wf="fcol">${opt('', 'Every item (no filter)', w.filter && w.filter.col)}${opt(GROUP, 'Group', w.filter && w.filter.col)}${colTitles(boards, ['status']).map(c => opt(c.title, c.title + (c.n < boards.length ? ` (${c.n} of ${boards.length} boards)` : ''), w.filter && w.filter.col)).join('')}</select></div>
+        ${flabels.length ? `<div class="form-row" role="group" aria-label="Only these">${flabels.map(l => `<label class="pop-check" style="padding:2px 6px"><input type="checkbox" data-wf="flabel" value="${esc(l)}" ${(w.filter.labels || []).includes(l) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>` : ''}
+        ${w.type !== 'calendar' ? `<div class="form-row"><label>When</label><select class="field-input" data-wf="wrange" aria-label="Date range">${RANGES.map(([v, l]) => opt(v, l, (w.when && w.when.range) || '')).join('')}</select>${w.when && w.when.range ? `<label>by</label><select class="field-input" data-wf="wcol" aria-label="Date column">${colTitles(boards, ['date']).map(c => opt(c.title, c.title + (c.n < boards.length ? ` (${c.n} of ${boards.length} boards)` : ''), w.when.col)).join('')}${opt(CREATED, 'Created date', w.when.col)}</select>` : ''}</div>` : ''}
         <div class="form-row"><label>Size</label><select class="field-input" data-wf="size">${opt('normal', 'Normal', w.size || 'normal')}${opt('wide', 'Wide', w.size)}</select></div>` : ''}
       </div>
       <div class="form-row"><button class="btn primary" data-vx="w-save">${m.i == null ? 'Add widget' : 'Save widget'}</button><button class="btn" data-vx="m-close">Cancel</button></div>
@@ -865,6 +935,9 @@
     else if (f === 'fcol') w.filter = v ? { col: v, labels: [] } : null;
     else if (f === 'flabel') { const s = new Set(w.filter.labels || []); t.checked ? s.add(v) : s.delete(v); w.filter.labels = [...s]; }
     else if (f === 'limit') w.limit = Number(v);
+    else if (f === 'goal') { const n = Number(v); if (v === '' || !(n > 0)) delete w.goal; else w.goal = n; }
+    else if (f === 'wrange') { if (!v) delete w.when; else { const c = w.when && w.when.col; w.when = { range: v, col: c || (colTitles(selBoards(w), ['date'])[0] || {}).title || CREATED }; } }
+    else if (f === 'wcol') { if (w.when) w.when.col = v; }
     else w[f] = v;
   }
   function defaults(w) {
@@ -873,6 +946,8 @@
     if (w.type === 'chart' && !w.by) { const s = first(['status']); w.by = s ? { kind: 'status', col: s } : { kind: 'group' }; }
     if ((w.type === 'battery') && !w.statusCol) w.statusCol = first(['status']);
     if (w.type === 'leaderboard' && !w.personCol) w.personCol = first(['person']);
+    if (w.type === 'calendar') { if (!w.dateCol) w.dateCol = first(['date']); delete w.when; if (!w.size) w.size = 'wide'; }
+    if (w.type !== 'number') { delete w.goal; delete w.calc; }
     if (!w.title) w.title = (WT.find(t => t[0] === w.type) || [, 'Widget'])[1];
   }
 
@@ -897,6 +972,8 @@
       case 'dash-new': { const d = { id: 'd' + Math.random().toString(36).slice(2, 12), name: 'New dashboard', shared: false, widgets: [] }; D.list.push({ ...d, owner: A.S.uid }); D.cur = d.id; try { localStorage.setItem('ks-dash', d.id); } catch (x) {} saveDash(d); setTimeout(() => { const el = document.querySelector('[data-vx-dname]'); if (el) { el.focus(); el.select(); } }, 60); break; }
       case 'dash-share': { const d = curDash(); if (!d) return; d.shared = !d.shared; saveDash(d); A.toast(d.shared ? 'Shared with the team. Each person sees only the boards they can open.' : 'Only you see this dashboard now.'); break; }
       case 'dash-refresh': D.cache = {}; A.renderContent(); break;
+      case 'cal-more': { const id = t.dataset.w, day = Number(t.dataset.day); calExp[id] = calExp[id] === day ? null : day; mountWidgets(); if (e.detail === 0) { const b2 = document.querySelector(`[data-vx="cal-more"][data-w="${window.CSS.escape(id)}"][data-day="${day}"]`); if (b2) b2.focus(); } break; }
+      case 'cal-nav': { const id = t.dataset.w, d = Number(t.dataset.d); calExp[id] = null; calOff[id] = d === 0 ? 0 : (calOff[id] || 0) + d; const kb = e.detail === 0; mountWidgets(); if (kb) { const b2 = document.querySelector(`[data-vx="cal-nav"][data-w="${window.CSS.escape(id)}"][data-d="${d === 0 ? -1 : d}"]`); if (b2) b2.focus(); } break; }
       case 'dash-del': { const d = curDash(); if (!d) return; if (D.confirm !== 'd:' + d.id) { D.confirm = 'd:' + d.id; A.renderContent(); return; } D.confirm = null; KS.api('DELETE', '/api/dashboards/' + d.id).then(() => { D.list = D.list.filter(x => x.id !== d.id); D.cur = (D.list[0] || {}).id || null; A.renderContent(); }).catch(err => A.toast(err.message)); break; }
       case 'w-add': D.ret = '[data-vx="w-add"]'; D.modal = { i: null, w: { id: 'w' + Math.random().toString(36).slice(2, 10), type: 'number', boards: A.S.boardId && A.S.boards.some(x => x.id === A.S.boardId) ? [A.S.boardId] : [], measure: { kind: 'count' } } }; renderModal(); break;
       case 'w-edit': { const d = curDash(); const w = d && d.widgets[Number(t.dataset.i)]; if (!w) return; D.ret = `[data-vx="w-edit"][data-i="${Number(t.dataset.i)}"]`; D.modal = { i: Number(t.dataset.i), w: JSON.parse(JSON.stringify(w)) }; renderModal(); break; }
@@ -910,7 +987,7 @@
   document.addEventListener('change', e => {
     if (!A) return; const t = e.target;
     if (t.dataset && t.dataset.vxset !== undefined) { const k = t.dataset.vxset, v = t.value; const patch = { [k]: k === 'cap' ? (v.trim() === '' ? '' : Number(String(v).replace(/[^0-9.]/g, '')) || '') : v }; if (A.S.view === 'files') { Object.assign(cfg('files'), patch); A.renderContent(); return; } setCfg(A.S.view, patch); return; }
-    if (t.dataset && t.dataset.wf !== undefined && D.modal) { readWf(t); if (t.dataset.wf !== 'title') { defaults(D.modal.w); renderModal(); } return; }
+    if (t.dataset && t.dataset.wf !== undefined && D.modal) { readWf(t); if (t.dataset.wf !== 'title' && t.dataset.wf !== 'goal') { defaults(D.modal.w); renderModal(); } return; } // typed fields don't redraw (a redraw on their blur would fight the click that moved focus)
     if (t.matches && t.matches('[data-vx-dname]')) { const d = curDash(); const v = t.value.trim(); if (d && v && v !== d.name) { d.name = v; saveDash(d); } else if (d && !v) { t.value = d.name; A.toast('A dashboard needs a name.'); } }
   });
   document.addEventListener('input', e => {
@@ -918,6 +995,7 @@
     if (t.id === 'vx-fq') { cfg('files').q = t.value; const b = A.board(); if (b) fillFiles(b, collectFiles(b, A.visibleItems())); }
     if (t.matches && t.matches('[data-wf-q]') && D.modal) { D.modal.q = t.value; const pos = t.selectionStart; renderModal(); const el = layer.querySelector('[data-wf-q]'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }
     if (t.matches && t.matches('[data-wf="title"]') && D.modal) D.modal.w.title = t.value;
+    if (t.matches && t.matches('[data-wf="goal"]') && D.modal) readWf(t); // kept as you type, so pressing Add right away keeps it
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && D.modal) { D.modal = null; renderModal(); e.stopPropagation(); }
@@ -925,6 +1003,13 @@
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.clu, #vx-chart [data-vxcat][tabindex]')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
   }, true);
   let rz = null;
+  // dashboards stay current like Monday's: every 5 minutes, while the tab is visible and no widget editor is open, the widgets reload
+  setInterval(() => { if (A && A.S.page === 'dash' && !D.modal && document.visibilityState === 'visible') {
+    const d = curDash(), ids = [...new Set(((d && d.widgets) || []).flatMap(w => w.boards || []))].filter(id => A.S.boards.some(b => b.id === id));
+    // fetched in the background and swapped in together, so the widgets don't flash "Loading…"
+    Promise.all(ids.map(id => KS.api('GET', '/api/col?path=' + encodeURIComponent('boards/' + id + '/items')).then(rows => [id, { at: Date.now(), items: rows.map(r => ({ id: r.id, ...r.data })) }]).catch(() => null)))
+      .then(rs => { rs.forEach(r => { if (r) D.cache[r[0]] = r[1]; }); if (!D.modal) mountWidgets(); });
+  } }, 5 * 60e3);
   window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (!A) return; if (A.S.page === 'dash') mountWidgets(); else if (A.S.page === 'board' && (A.S.view === 'chart' || A.S.view === 'map')) A.renderContent(); }, 150); });
 
   window.KSViews = {

@@ -244,6 +244,17 @@
     cols = cols || []; const r = String(ref || '').trim();
     return cols.find(c => c.id === r) || cols.find(c => String(c.title || '').trim().toLowerCase() === r.toLowerCase()) || null;
   }
-  root.KSFormula = { evaluate, format, parse, dateRef, findCol, setTimeZone, timeZone: () => ZONE, today, BLANK_REF: { formulaBlank: true }, EMPTY_NUMBER: { emptyNumber: true } };
+  // Monday's "Last updated" column: the copy holds Monday's time ("2026-11-13 12:10:44 UTC"); a change made in Solver.ca
+  // since then (a column change in the item's activity, a note written here) is newer. Returns an ISO instant or ''.
+  function lastUpdated(item, v) {
+    const ts = [];
+    const m = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d)?)\s*(UTC|Z)?/i.exec(String(v || '')); if (m) ts.push(Date.parse(`${m[1]}T${m[2]}${m[3] ? 'Z' : ''}`));
+    const a = ((item && item.activity) || [])[0]; if (a && a.at) ts.push(Date.parse(a.at));
+    for (const u of (item && item.updates) || []) if (u && u.at && u.by) ts.push(Date.parse(u.at)); // Monday's own notes are in its time already
+    const t = Math.max(...ts.filter(Number.isFinite)); return Number.isFinite(t) ? new Date(t).toISOString() : '';
+  }
+  // what {Last updated} is in a formula: the local day and time, like a date column with a time
+  const lastUpdatedRef = (item, v, tz) => { const iso = lastUpdated(item, v); return iso ? dateRef(iso.slice(0, 10), iso, tz) : ''; };
+  root.KSFormula = { evaluate, format, parse, dateRef, findCol, setTimeZone, lastUpdated, lastUpdatedRef, timeZone: () => ZONE, today, BLANK_REF: { formulaBlank: true }, EMPTY_NUMBER: { emptyNumber: true } };
   if (typeof module !== 'undefined') module.exports = root.KSFormula;
 })(typeof window !== 'undefined' ? window : globalThis);

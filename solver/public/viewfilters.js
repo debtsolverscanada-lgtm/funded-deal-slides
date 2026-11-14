@@ -22,6 +22,8 @@
     const wk = d => add(d, -d.getDay());
     const r = (a, b) => [ymd(a), ymd(b)];
     if (/^\d{4}-\d{2}-\d{2}/.test(t)) return [t.slice(0, 10), t.slice(0, 10)];
+    const nd = /^(NEXT|LAST)_(\d{1,4})_DAYS$/.exec(t); // "in the next / last N days" (today included), like Monday's relative dates
+    if (nd) return nd[1] === 'NEXT' ? r(d0, add(d0, +nd[2])) : r(add(d0, -nd[2]), d0);
     switch (t) {
       case 'TODAY': return r(d0, d0);
       case 'TOMORROW': return r(add(d0, 1), add(d0, 1));
@@ -124,9 +126,9 @@
     const raw = Array.isArray(r.compare_value) ? r.compare_value : r.compare_value == null ? [] : [r.compare_value];
     if (op === 'empty' || op === 'not_empty') return { col: col.id, op, values: [] };
     if (op === 'within_next' || op === 'within_last') { // "within the next/last N days"
-      const n = Number(raw[0] && typeof raw[0] === 'object' ? raw[0].value : raw[0]) || 7, d = new Date(), e = new Date(); op === 'within_next' ? e.setDate(d.getDate() + n) : d.setDate(d.getDate() - n);
-      notes.push(`“${op === 'within_next' ? 'within the next' : 'within the last'} ${n} days” uses the dates on the day it was copied`);
-      return { col: col.id, op: 'between', values: [ymd(d), ymd(e)] };
+      // kept relative (NEXT_7_DAYS / LAST_7_DAYS), so the view still means "the next 7 days" next week
+      const n = Math.max(1, Math.min(9999, Math.round(Number(raw[0] && typeof raw[0] === 'object' ? raw[0].value : raw[0]) || 7)));
+      return { col: col.id, op: 'any', values: [(op === 'within_next' ? 'NEXT_' : 'LAST_') + n + '_DAYS'] };
     }
     const values = []; let lost = 0;
     for (const v of raw) { const x = convValue(v, col, people); if (x === null) lost++; else values.push(...x); }

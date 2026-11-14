@@ -16,7 +16,7 @@ const SKIP_KEYS = new Set(['activity', 'pos', 'reminded', 'values', 'updates', '
 
 module.exports = function features(ctx) {
   const { db, q, now, broadcast, HttpError, readBody, send, canSee, mustSee, boardInfo, boardCache, itemVisible, restricted, lockedCols, lockError,
-    canWrite, integ, cleanAccess, workspaceAccess = () => null, clearSummary = () => {}, formulaText = () => '', itemNotifications = () => {}, publicDir, startIndex = true,
+    canWrite, integ, cleanAccess, workspaceAccess = () => null, editLevel = () => '', levelError = () => new HttpError(403, 'You can’t change this board.'), clearSummary = () => {}, formulaText = () => '', itemNotifications = () => {}, publicDir, startIndex = true,
     clientIp = req => String(req.socket.remoteAddress || '') } = ctx;
   const als = new AsyncLocalStorage();
   const store = () => als.getStore() || {};
@@ -491,6 +491,7 @@ module.exports = function features(ctx) {
     if (r.restored_at) throw bad(409, 'That was already restored.');
     if (!binVisible(user, r) || !canWrite(user)) throw bad(404, 'That isn’t in your recycle bin.');
     if (r.kind !== 'board') mustSee(user, r.board); // the board must still be shared with them
+    if (r.kind !== 'board') { const bi = boardInfo(r.board), lv = editLevel(user, bi); if (lv === 'view' || (lv && r.kind !== 'item')) throw levelError(bi, lv); } // view only: nothing back; edit content: items only
     const st = store(); st.source = 'restore';
     let out = {};
     if (r.kind === 'item') {
@@ -644,25 +645,48 @@ module.exports = function features(ctx) {
   function formFields(b, f) {
     const cols = b.columns || [];
     return (f.questions || []).map(qq => {
-      if (qq.col === 'name') return { key: 'name', label: qq.q || 'Name', type: 'text', required: true, help: qq.desc || '' };
+      if (qq.col === 'name') return { key: 'name', label: qq.q || 'Name', type: 'text', required: true, help: qq.desc || '', param: qq.param || 'name' };
       const c = cols.find(x => x.id === qq.col); if (!c) return null;
       const field = { key: c.id, label: String(qq.q || c.title).slice(0, 200), type: c.type === 'text' && c.long ? 'long' : c.type, required: !!qq.required, help: String(qq.desc || '').slice(0, 400) };
       if (c.type === 'status') field.options = (c.labels || []).filter(l => !l.hidden && l.label && l.label !== '(blank)').map(l => ({ id: l.id, label: l.label }));
       if (c.type === 'dropdown') field.options = (c.options || []).map(o => ({ id: o, label: o }));
       if (c.type === 'number') field.format = c.format || '';
+      if (qq.hidden) { field.hidden = true; field.required = false; }
+      field.param = qq.param || slug(c.title) || c.id.toLowerCase();
+      if (qq.showIf) field.showIf = { key: qq.showIf.col, val: qq.showIf.val };
       return field;
     }).filter(Boolean);
   }
   const FORM_TYPES = new Set(['text', 'long', 'phone', 'email', 'number', 'date', 'status', 'dropdown', 'checkbox', 'link']);
   function cleanForm(b, body, old) {
     const cols = b.columns || [];
-    const qs = (Array.isArray(body.questions) ? body.questions : old ? old.questions : []).slice(0, 60).map(x => ({ col: String(x.col || ''), q: String(x.q || '').trim().slice(0, 200), desc: String(x.desc || '').trim().slice(0, 400), required: !!x.required }))
+    // hidden: never shown, filled from the link (?campaign=…, like Monday's prefilled/hidden questions); param: the link's
+    // name for it (also prefills a shown question); showIf: { col, val } asks it only when an earlier choice question has that answer
+    const qs = (Array.isArray(body.questions) ? body.questions : old ? old.questions : []).slice(0, 60).map(x => ({ col: String(x.col || ''), q: String(x.q || '').trim().slice(0, 200), desc: String(x.desc || '').trim().slice(0, 400), required: !!x.required,
+      hidden: x.col !== 'name' && !!x.hidden, param: String(x.param || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '').slice(0, 40),
+      showIf: x.col !== 'name' && x.showIf && typeof x.showIf === 'object' && x.showIf.col ? { col: String(x.showIf.col).slice(0, 80), val: String(x.showIf.val ?? '').slice(0, 200) } : null }))
       .filter(x => x.col === 'name' || cols.some(c => c.id === x.col && FORM_TYPES.has(c.type === 'text' && c.long ? 'long' : c.type) && !c.readonly));
     const seen = new Set(), questions = qs.filter(x => !seen.has(x.col) && seen.add(x.col));
+    for (const [i, x] of questions.entries()) {
+      if (x.hidden) { x.required = false; x.showIf = null; if (!x.param) x.param = slug((cols.find(c => c.id === x.col) || {}).title) || x.col.toLowerCase(); }
+      // the condition must point at an earlier, shown status / dropdown / checkbox question, and a real answer of it
+      if (x.showIf) { const src = questions.slice(0, i).find(y => y.col === x.showIf.col && !y.hidden && !y.showIf), sc = src && cols.find(c => c.id === src.col);
+        const ok = sc && (sc.type === 'checkbox' ? x.showIf.val === 'checked' : sc.type === 'status' ? (sc.labels || []).some(l => l.id === x.showIf.val) : sc.type === 'dropdown' ? (sc.options || []).includes(x.showIf.val) : false);
+        if (!ok) x.showIf = null; }
+      if (!x.showIf) delete x.showIf;
+    }
     const group = (b.groups || []).some(g => g.id === body.group) ? body.group : old && (b.groups || []).some(g => g.id === old.group) ? old.group : ((b.groups || [])[0] || {}).id;
+    const pick = k => body[k] !== undefined ? body[k] : old ? old[k] : undefined;
+    const redirect = String(pick('redirect') || '').trim().slice(0, 500), color = String(pick('color') || '').trim(), logo = String(pick('logo') || '').trim().slice(0, 1000);
+    if (body.redirect && !/^https:\/\/[^\s"'<>]+$/i.test(redirect)) throw bad(400, 'The page to go to after sending must be a full https:// link.');
+    if (body.logo && !/^https:\/\/[^\s"'<>()]+$/i.test(logo)) throw bad(400, 'The logo must be an https:// image link.');
     return { title: String(body.title ?? (old && old.title) ?? b.name).trim().slice(0, 120) || 'Form', desc: String(body.desc ?? (old && old.desc) ?? '').slice(0, 1000), questions, group,
-      thanks: String(body.thanks ?? (old && old.thanks) ?? 'Thanks! We got your answers.').slice(0, 500) };
+      thanks: String(body.thanks ?? (old && old.thanks) ?? 'Thanks! We got your answers.').slice(0, 500),
+      redirect: /^https:\/\/[^\s"'<>]+$/i.test(redirect) ? redirect : '', color: /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : '', logo: /^https:\/\/[^\s"'<>()]+$/i.test(logo) ? logo : '' };
   }
+  const slug = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  const shownBy = answers => fl => { const c = fl.showIf; if (!c) return true; const v = answers[c.key]; if (c.val === 'checked') return v === true || v === 'true' || v === 'on' || v === '1';
+    return Array.isArray(v) ? v.map(String).includes(c.val) : String(v ?? '').split(',').map(x => x.trim()).includes(c.val); };
   const formHits = new Map(); // ip -> [times]; token -> [times]
   function limited(key, max, ms) { const t = Date.now(), list = (formHits.get(key) || []).filter(x => t - x < ms); if (list.length >= max) { formHits.set(key, list); return true; } list.push(t); formHits.set(key, list); return false; }
   setInterval(() => { const t = Date.now(); for (const [k, v] of formHits) if (!v.some(x => t - x < 3600e3)) formHits.delete(k); }, 600e3).unref();
@@ -670,7 +694,14 @@ module.exports = function features(ctx) {
     const fields = formFields(b, f), values = {}, errors = []; let name = '';
     const answers = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     for (const k of Object.keys(answers)) if (!fields.some(x => x.key === k)) errors.push('Unknown question.');
+    const shown = shownBy(answers);
     for (const fl of fields) {
+      if (!shown(fl)) continue; // its condition isn't met: the visitor never saw it, so it's neither required nor saved
+      if (fl.hidden) { // filled from the link, never by the visitor: a bad value is dropped, never an error they can't fix
+        const one = formAnswers(b, { questions: [{ col: fl.key, q: fl.label }] }, { [fl.key]: answers[fl.key] });
+        if (!one.errors.length && one.values[fl.key] !== undefined) values[fl.key] = one.values[fl.key];
+        continue;
+      }
       let v = answers[fl.key];
       if (Array.isArray(v)) v = v.map(String).join(', ');
       if (v === undefined || v === null) v = '';
@@ -852,6 +883,7 @@ module.exports = function features(ctx) {
       if (!okId(bid) || !boardInfo(bid)) throw bad(404, 'No such board.');
       const info = mustSee(user, bid);
       if (restricted(user, info)) throw bad(403, 'You only see some items on this board, so you can’t delete a whole group.');
+      { const lv = editLevel(user, info); if (lv) throw levelError(info, lv); } // groups are the board's structure
       const b = boardDoc(bid), index = (b.groups || []).findIndex(g => g.id === gid); if (index < 0) throw bad(404, 'That group is already gone.');
       const group = b.groups[index], items = q.docsInCol.all(`boards/${bid}/items`).map(r => [r.id, J(r.data)]).filter(x => x[1] && x[1].group === gid);
       const st = store(); st.noBin = true; const binId = rid('t_');
@@ -879,6 +911,7 @@ module.exports = function features(ctx) {
       if (!okId(bid) || !okId(iid) || !okId(tid) || !boardInfo(bid) || !boardInfo(tid)) throw bad(404, 'No such board.');
       if (bid === tid) throw bad(400, 'That item is already on this board.');
       const info = mustSee(user, bid), tinfo = mustSee(user, tid), tb = boardDoc(tid) || {};
+      for (const x of [info, tinfo]) if (editLevel(user, x) === 'view') throw levelError(x, 'view');
       const src = itemDoc(bid, iid); if (!src || !itemVisible(user, info, src)) throw bad(404, 'That item isn’t on the board any more.');
       if (itemDoc(tid, iid)) throw bad(409, 'An item with the same id is already on that board.');
       const d = body.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : null; if (!d) throw bad(400, 'Send the moved item.');
@@ -990,7 +1023,10 @@ module.exports = function features(ctx) {
       const bid = String(body.board || ''); if (!okId(bid) || !boardInfo(bid)) throw bad(404, 'No such board.');
       const b = boardDoc(bid);
       let base = body;
-      if (body.fromMonday && b.form) base = { title: b.form.title, questions: [{ col: 'name', q: 'Your name', required: true }, ...(b.form.questions || [])], ...body };
+      // the Monday form's own name question (if it was copied) replaces the default one; thanks / colour / logo come along too
+      if (body.fromMonday && b.form) { const fq = b.form.questions || [], mq = fq.find(x => x.col === 'name');
+        base = { title: b.form.title, ...(b.form.thanks ? { thanks: b.form.thanks } : {}), color: b.form.color || '', logo: b.form.logo || '', redirect: b.form.redirect || '',
+          questions: [{ col: 'name', q: (mq && mq.q) || 'Your name', desc: (mq && mq.desc) || '', required: true }, ...fq.filter(x => x.col !== 'name')], ...body }; }
       const data = cleanForm(b, base, null);
       if (!data.questions.some(x => x.col === 'name')) data.questions.unshift({ col: 'name', q: 'Your name', desc: '', required: true });
       const id = rid('fm_'), token = crypto.randomBytes(18).toString('base64url');
@@ -1075,7 +1111,7 @@ module.exports = function features(ctx) {
     if (p.startsWith('/f/')) {
       if (method !== 'GET' && method !== 'HEAD') return send(res, 405, 'Method not allowed');
       const html = fs.readFileSync(path.join(publicDir, 'form.html'));
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...sec, 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...sec, 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
       return res.end(html);
     }
     const m = /^\/api\/public\/form\/([A-Za-z0-9_-]{16,64})$/.exec(p);
@@ -1086,7 +1122,7 @@ module.exports = function features(ctx) {
     const b = boardDoc(f.board); if (!b) throw off();
     const data = J(f.data) || {};
     // t = the server's clock when the page loaded; the page sends it back, so the "too fast" check never depends on the visitor's clock
-    if (method === 'GET') return send(res, 200, { title: data.title, desc: data.desc, fields: formFields(b, data), t: Date.now() }, sec);
+    if (method === 'GET') return send(res, 200, { title: data.title, desc: data.desc, fields: formFields(b, data), color: data.color || '', logo: data.logo || '', t: Date.now() }, sec);
     if (method !== 'POST') throw bad(405, 'Send the answers with POST.');
     const ip = clientIp(req);
     if (limited('ip:' + ip, 10, 10 * 60e3) || limited('ipall:' + ip, 40, 3600e3) || limited('tok:' + f.token, 200, 3600e3)) throw bad(429, 'Too many answers from here. Try again a little later.');
@@ -1104,7 +1140,7 @@ module.exports = function features(ctx) {
     const out = integ.createItem({ id: f.board, ...b }, { name: (a.name || `${data.title} answer`).slice(0, 200), group, values: a.values }, actorF);
     db.prepare('UPDATE public_forms SET submissions = submissions + 1, last_at = ? WHERE id = ?').run(now(), f.id);
     clearSummary();
-    return send(res, 201, { ok: true, thanks: data.thanks, id: out.id }, sec);
+    return send(res, 201, { ok: true, thanks: data.thanks, redirect: data.redirect || '', id: out.id }, sec);
   }
 
   return {

@@ -194,6 +194,10 @@ td[data-unit][data-unit-left]::after, .f-value[data-unit][data-unit-left]::after
 .dt-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .dt-cell > input[type="date"] { flex: 1 1 auto; min-width: 0; }
 .dt-time { flex: 0 0 auto; font-family: var(--f-data); font-size: 11.5px; color: var(--muted); white-space: nowrap; padding-right: 6px; }
+/* on the table the time sits under the day, so the date keeps the cell's full width */
+td .dt-cell { position: relative; display: block; }
+td .dt-cell > input { padding-bottom: 11px; }
+td .dt-cell .dt-time { position: absolute; left: 10px; bottom: 2px; font-size: 10px; line-height: 12px; padding: 0; pointer-events: none; }
 .dt-cell .dt-time-in { flex: 0 0 auto; width: 118px; }
 .lab-edit { margin: 8px 0; }
 .lab-row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
@@ -202,6 +206,13 @@ td[data-unit][data-unit-left]::after, .f-value[data-unit][data-unit-left]::after
 .lab-row .lab-n { font-family: var(--f-data); color: var(--muted); font-size: 12px; min-width: 2ch; text-align: right; }
 .lab-row.lab-hidden .lab-name { opacity: .55; text-decoration: line-through; }
 .lab-rows { max-height: 42vh; overflow-y: auto; }
+@media (max-width: 640px) {
+  .lab-row { flex-wrap: wrap; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+  .lab-row .lab-name { flex: 1 1 calc(100% - 48px); }
+  .lab-row .lab-n { margin-left: 40px; }
+  .dt-cell:not(td .dt-cell) { flex-wrap: wrap; }
+  .dt-cell:not(td .dt-cell) > input { flex: 1 1 100%; width: 100%; }
+}
 .f-value[data-unit]::after { content: attr(data-unit); position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); font-family: var(--f-data); font-size: 12px; pointer-events: none; }
 .f-value[data-unit]:not([data-unit-left]) .cell-input { padding-right: calc(12px + var(--ul, 4ch)); }
 .f-value[data-unit][data-unit-left] .cell-input { padding-left: calc(12px + var(--ul, 3ch)); }
@@ -508,6 +519,16 @@ td.currency::before, td.percent::after { color: var(--muted); }
 .notif b { font-weight: 500; }
 .notif.read { opacity: .55; }
 .notif .icon-btn { align-self: center; margin-right: 8px; }
+.notif-filters { margin: 4px 0 10px; flex-wrap: wrap; }
+.mw-sec { margin: 8px 0; }
+.mw-sec > summary { cursor: pointer; font-weight: 600; padding: 6px 2px; list-style-position: inside; }
+.mw-row { width: 100%; text-align: left; background: none; color: inherit; font: inherit; margin: 6px 0; flex-wrap: nowrap; cursor: pointer; }
+.mw-row:hover { background: rgba(255,255,255,0.04); }
+.mw-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.mw-main b { font-weight: 500; }
+.mw-row .pill { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mw-late { color: var(--danger, #ff9b9b); }
+#mywork-q { width: 100%; margin: 4px 0 6px; }
 .ff-box.currency::before { content: "$"; position: absolute; left: 10px; color: var(--muted); font-family: var(--f-data); }
 
 /* ---------- Bottom nav (phones) ---------- */
@@ -1259,6 +1280,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
 
 <script src="/formula.js"></script>
 <script src="/viewfilters.js"></script>
+<script src="/advfilter.js"></script>
 <script src="/ks-client.js"></script>
 <script src="/views.js"></script>
 <script src="/qr.js"></script>
@@ -1267,6 +1289,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
 <script src="/automations.js"></script>
 <script src="/editor.js"></script>
 <script src="/extras.js"></script>
+<script src="/updates.js"></script>
 <script>
 (() => {
   const PALETTE = ['#2f8f6f', '#3a78c2', '#c2852b', '#b44a5c', '#7a5bc0', '#5f7a2e', '#6b7280', '#c45f2c', '#2a8a9a'];
@@ -1311,15 +1334,24 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   // ---- permissions: column locks and guest-editable columns (the server enforces them; this only shows them) ----
   const permsOf = b => (b && b.perms) || {};
   const isLocked = (col, b = board()) => !!(b && col && Object.prototype.hasOwnProperty.call(permsOf(b).locks || {}, col.id));
+  // Monday's board permission (Access window): '' edit everything, 'content' work the items only, 'view' view only.
+  // Board owners (admins, whoever made the board, the emails the admin listed) always edit everything. The server enforces it.
+  const boardOwner = b => !!b && (S.isOwner || (!!S.me && !S.isGuest && ((!!S.me.id && b.createdBy === S.me.id) || (permsOf(b).owners || []).map(e => String(e).toLowerCase()).includes(String(S.me.email || '').toLowerCase()))));
+  const editLevelOf = (b = board()) => !b || boardOwner(b) ? '' : ['content', 'view'].includes(permsOf(b).level) ? permsOf(b).level : '';
+  const canShape = (b = board()) => !!S.canWrite && editLevelOf(b) === ''; // add/rename/delete columns and groups
+  const notesOnly = (b = board()) => S.roleWrite !== false && !S.isGuest && editLevelOf(b) === 'view'; // view only, but may post updates
+  // what this person may do on the open board: their role, narrowed by the board's "who can edit" setting
+  function syncWrite() { if (S.roleWrite === undefined) return; const v = S.roleWrite && editLevelOf() !== 'view'; if (S.canWrite !== v) { S.canWrite = v; S.selected = v ? S.selected : new Set(); } }
   function colEditable(col, b = board()) {
     if (!col || !b) return false;
     if (S.isOwner) return true;
+    if (editLevelOf(b) === 'view') return false;
     if (isLocked(col, b)) { const me = String((S.me && S.me.email) || '').toLowerCase(); if (!((permsOf(b).locks || {})[col.id] || []).map(e => String(e).toLowerCase()).includes(me)) return false; }
     if (S.isGuest) return (permsOf(b).guestEdit || []).includes(col.id);
     return S.canWrite;
   }
   const canSendMsgs = () => !!S.me && S.me.role !== 'viewer'; // the server picks the board's rep as the sender; viewers never send
-  const roleLabel = () => S.isOwner ? 'Admin' : S.isGuest ? 'Guest' : S.canWrite ? 'Member' : 'Viewer';
+  const roleLabel = () => S.isOwner ? 'Admin' : S.isGuest ? 'Guest' : (S.roleWrite ?? S.canWrite) ? 'Member' : 'Viewer';
   // File columns hold [{ name, url }]. Older copies stored Monday's text: a comma-separated list of links.
   const isFileCol = c => !!c && (c.type === 'file' || c.source === 'file');
   // Only web links and our own uploads become links: never javascript:, data: or other schemes.
@@ -1344,6 +1376,24 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   const myOrder = cols => { const o = S.colOrder || []; if (!o.length) return cols; const rank = (c, k) => { const i = o.indexOf(c.id); return i < 0 ? 1e6 + k : i; }; return cols.map((c, k) => [c, rank(c, k)]).sort((x, y) => x[1] - y[1]).map(x => x[0]); };
   function saveHidden() { try { localStorage.setItem('ks-hidden-' + S.boardId, JSON.stringify([...S.hidden])); } catch (e) {} }
   const curView = () => { const b = board(); return b && S.viewId ? (b.views || []).find(v => v.id === S.viewId) : null; };
+  // a saved Kanban / Calendar view keeps the column its cards are grouped / dated by
+  const svCols = sv => { const c = sv && sv.settings && typeof sv.settings.col === 'string' ? sv.settings.col : null; if (sv && sv.type === 'kanban') S.kanbanCol = c; if (sv && sv.type === 'calendar') S.calCol = c; };
+  const svColNow = () => S.view === 'kanban' ? (S.kanbanCol || '') : S.view === 'calendar' ? (S.calCol || '') : '';
+  // "Save as view": a filtered / sorted table, or a Kanban or Calendar (with its filters and group-by column), like Monday's view tabs
+  const canSaveView = () => !!S.canWrite && ((S.view === 'table' && !!(filterCount() || S.sort || S.hidden.size)) || ((S.view === 'kanban' || S.view === 'calendar') && (!curView() || !!filterCount())));
+  // a view made here takes what you changed on top of it ("Update view"); Monday's own views are refreshed from Monday, so they don't
+  const ownView = () => { const v = curView(); return S.canWrite && v && v.source !== 'monday' && (svType(v) === S.view) ? v : null; };
+  const canUpdateView = () => { const v = ownView(); return !!v && !!(filterCount() || S.sort || (S.view === 'table' && visCols(board()).length !== (Array.isArray(v.columns) && v.columns.length ? v.columns.filter(id => id !== 'name' && board().columns.some(c => c.id === id)).length : board().columns.length)) || ((S.view === 'kanban' || S.view === 'calendar') && svColNow() !== ((v.settings || {}).col || ''))); };
+  // what's on screen now as a view: the base view's filters plus the ones added on top, the person, sort, columns and layout
+  function viewFromScreen(b, base) {
+    const rules = base ? JSON.parse(JSON.stringify(base.rules || [])) : []; let groups = base && (base.groups || []).length ? JSON.parse(JSON.stringify(base.groups)) : null; const match = base && base.match === 'or' ? 'or' : 'and';
+    Object.entries(S.filters).forEach(([cid, vals]) => { if (vals && vals.length) rules.push({ col: cid, op: 'any', values: vals }); });
+    // the person filter matches any person column (Rep, Closer…), so the view does too
+    if (S.person) { const pcs = b.columns.filter(c => c.type === 'person'); if (pcs.length === 1 || (pcs.length && groups && match === 'or')) rules.push({ col: pcs[0].id, op: 'any', values: [S.person] }); else if (pcs.length) groups = [...(groups || []), { match: 'or', rules: pcs.map(c => ({ col: c.id, op: 'any', values: [S.person] })) }]; }
+    const layout = S.view === 'kanban' || S.view === 'calendar' ? { type: S.view, settings: { col: svColNow() } } : window.KSViews && KSViews.has(S.view) ? { type: S.view, settings: KSViews.settings(S.view) } : {};
+    const out = { rules, ...(groups ? { groups, match } : {}), sort: S.sort || (base && base.sort) || null, columns: visCols(b).map(c => c.id), ...layout };
+    return window.KSAdvFilter ? KSAdvFilter.addTo(out) : out; // plus the Filter window's conditions (AND / OR)
+  }
   const visCols = b => { const v = curView(); let cols = b.columns; if (v && Array.isArray(v.columns) && v.columns.length) { const order = v.columns.filter(id => id !== 'name'); cols = order.map(id => b.columns.find(c => c.id === id)).filter(Boolean); } else cols = myOrder(cols); return cols.filter(c => !S.hidden.has(c.id)); };
   function viewMatch(b, item, r) {
     const c = b.columns.find(x => x.id === r.col); const raw = (item.values || {})[r.col]; const empty = raw === undefined || raw === null || raw === '';
@@ -1369,7 +1419,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       case 'date': { const dt = (item.values || {})[id + '__dt']; return v ? KSFormula.dateRef(String(v).slice(0, 10), dt, KSFormula.timeZone()) : ''; }
       case 'item_id': return String(item.mondayId || item.id);
       case 'created': return String(item.createdAt || '').slice(0, 10);
-      default: return v == null ? '' : Array.isArray(v) ? describe(c, v) : v;
+      default: if (c.source === 'last_updated') return KSFormula.lastUpdatedRef(item, v, KSFormula.timeZone());
+        return v == null ? '' : Array.isArray(v) ? describe(c, v) : v;
     }
   }
   function formulaResult(b, item, c, depth = 0) {
@@ -1393,7 +1444,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     return item;
   }
   function linkParts(v) { const s2 = String(v || '').trim(); const m = /^(.*?)\s+[-|]\s+(https?:\/\/\S+)$/i.exec(s2); if (m) return { text: m[1], url: m[2] }; return { text: s2, url: /^https?:\/\/\S+$/i.test(s2) ? s2 : /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(s2) && !s2.includes('@') ? 'https://' + s2 : '' }; }
-  const filterCount = () => Object.values(S.filters).filter(v => v && v.length).length + (S.person ? 1 : 0);
+  const advCount = () => window.KSAdvFilter ? KSAdvFilter.count() : 0; // conditions from the Filter window (advfilter.js)
+  const filterCount = () => Object.values(S.filters).filter(v => v && v.length).length + (S.person ? 1 : 0) + advCount();
   const toast = msg => { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; $('#toasts').appendChild(t); setTimeout(() => t.remove(), 2600); };
   function $(s) { return document.querySelector(s); }
   // features.js (history, undo, recycle bin, search, templates, forms, connected columns, time tracking) plugs in here
@@ -1410,14 +1462,14 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   });
   function write(path, fn, opts) {
     if (!S.db) { toast('The workspace is not connected yet.'); return Promise.resolve(); }
-    if (!S.canWrite && !(opts && opts.guest && S.isGuest)) { toast('You can view this board but not change it.'); return Promise.resolve(); }
+    if (!S.canWrite && !(opts && opts.guest && (S.isGuest || notesOnly()))) { toast('You can view this board but not change it.'); return Promise.resolve(); }
     chains[path] = (chains[path] || Promise.resolve()).then(() => slot(fn)).then(r => { if (r && r.stripped && r.stripped.length) toast(`Locked columns weren’t filled in: ${r.stripped.join(', ')}`); return r; }).catch(e => {
       // the server refused a change to a locked column: say so and put the real values back
       if (e && e.code === 'locked') { toast(e.message || 'That column is locked.'); if (window.KS) KS.reload(path.replace(/\/[^/]+$/, '')); return; }
       if (e && e.code === 'invalid_argument' && S.isGuest) { toast(e.message || 'Guests can’t change that.'); if (window.KS) KS.reload(path.replace(/\/[^/]+$/, '')); return; }
       // 400: the server rejected the value (e.g. a bad link). Say why and put the saved value back; access is unchanged.
       if (e && e.code === 'invalid_argument' && e.status === 400) { toast(e.message || 'That value isn’t allowed.'); if (window.KS) KS.reload(path.replace(/\/[^/]+$/, '')); return; }
-      if (e && e.code === 'invalid_argument') { S.canWrite = false; toast('Your access to this board is view-only.'); }
+      if (e && e.code === 'invalid_argument') { S.canWrite = false; if (S.roleWrite !== undefined) S.roleWrite = false; toast('Your access to this board is view-only.'); }
       else if (e && e.code === 'quota_exceeded') toast('This workspace is full. Delete some items first.');
       else toast('That change did not save. Try again.');
       // put the saved values back so the screen never shows a change the server doesn't have (offline: once it's back)
@@ -1450,7 +1502,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   // ---- column settings like Monday's: edit a status column's labels, pick a number column's unit ----
   // On a board that still copies from Monday, Monday's own labels (numeric ids) come back from Monday every few minutes,
   // so only labels added in Solver.ca can be changed there.
-  const mondayLabel = (b, l) => !!b && b.source === 'monday' && /^\d+$/.test(String(l.id));
+  // A board written back to Monday sends a status as Monday's label number, so Monday's labels stay as Monday has them there too.
+  const mondayLabel = (b, l) => !!b && (b.source === 'monday' || !!(S.writeback && S.writeback.has(b.id))) && /^\d+$/.test(String(l.id));
   const labelUses = (b, colId, id) => S.items.filter(i => String((i.values || {})[colId] ?? '') === String(id)).length;
   function labelInRules(b, colId, id) {
     let hit = false;
@@ -1472,7 +1525,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       </div>`; }).join('');
     return `<div class="lab-edit"><div class="pop-section">Labels</div><div class="lab-rows">${rows}</div>
       <div class="form-row"><input class="field-input" id="lab-new" placeholder="New label" maxlength="60" style="flex:1 1 160px"><button class="btn" data-act="lab-add">Add</button><button class="btn primary" data-act="lab-save">Save labels</button></div>
-      ${b.source === 'monday' ? '<p class="rail-note">Labels marked Monday come from Monday: rename or recolour them there and they update here.</p>' : ''}</div>`;
+      ${m.labels.some(l => mondayLabel(b, l)) ? '<p class="rail-note">Labels marked Monday come from Monday: rename or recolour them there and they update here.</p>' : ''}</div>`;
   }
   // the label rows as typed so far (names and colours) back into the draft, before a move/hide/delete re-draws them
   function readLabelInputs() {
@@ -1507,6 +1560,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     const patch = { values: { [colId + '__dt']: iso } }, lines = [{ text: `${col.title}: ${day}${old ? ' ' + fmtHm(old) : ''} → ${day}${hm ? ' ' + fmtHm(hm) : ''}` }];
     commitAuto(b, item, patch, lines, []); refreshRowFormulas(item);
   }
+  // Monday's "Last updated" column: the copy holds Monday's time; a change made in Solver.ca since (a column, a note) is newer
+  const lastUpdatedIso = (item, v) => KSFormula.lastUpdated(item, v);
   // a number column's unit as td/box attributes: $ and % have their own classes; other units (Monday's " Months", €) show from data-unit
   const unitAttr = c => c && c.type === 'number' && c.format === 'unit' && c.unit ? ` data-unit="${esc(c.unit)}"${c.unitLeft ? ' data-unit-left' : ''} style="--ul:${Math.min(12, String(c.unit).length) + 2}ch"` : '';
 
@@ -1816,6 +1871,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   document.addEventListener('focusin', e => { if (tvOn() && e.target.closest && e.target.closest('#content .tablewrap[data-tw]')) { try { tvCheck(); } catch (x) { console.error(x); } } });
 
   function render() {
+    syncWrite();
     // a held redraw can land just as the Search box is clicked: the new box keeps the focus and caret, so typing isn't lost
     const sa = document.activeElement, sk = sa && sa.id === 'search' ? [sa.selectionStart, sa.selectionEnd] : null;
     renderRail(); renderHead();
@@ -1849,12 +1905,13 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         <button class="rl-link" data-act="go-home" aria-current="${S.page === 'home'}">${RI('M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z')}Home</button>
         ${window.KSViews && !S.isGuest ? KSViews.railLink() : ''}
         <button class="rl-link" data-act="notifs" aria-label="Notifications${S.notifs.unread ? ', ' + S.notifs.unread + ' unread' : ''}">${RI('M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z M10 20a2 2 0 0 0 4 0')}Notifications${unread}</button>
+        <button class="rl-link" data-act="mywork">${RI('M9 6h11 M9 12h11 M9 18h11 M4 6l1 1 2-2 M4 12l1 1 2-2 M4 18l1 1 2-2')}My work</button>
       </nav>
       ${S.isGuest || !S.boards.length ? '' : `<div class="rl-sec"><h2>Workspace</h2><select class="kbd-select ws-select" id="ws-select" aria-label="Workspace">${wsOptions()}</select></div>`}
       <div class="rl-sec rl-boards"><h2>${S.isGuest ? 'Boards shared with you' : 'Boards'} <span class="rl-count">${wsBoards().length}</span></h2>
         ${wsBoards().length > 6 ? `<input class="rail-input" id="board-filter" placeholder="Find a board" value="${esc(S.boardFilter)}" aria-label="Find a board">` : ''}
         <div class="board-list">${list || `<span class="rail-note">${S.status === 'ready' ? 'No boards yet.' : 'Loading boards…'}</span>`}</div>
-        ${S.canWrite && S.db ? `<input class="rail-input rl-new" id="new-board" placeholder="+ New board" aria-label="New board name" ${S.status === 'ready' ? '' : 'disabled'}>` : ''}
+        ${(S.roleWrite ?? S.canWrite) && S.db ? `<input class="rail-input rl-new" id="new-board" placeholder="+ New board" aria-label="New board name" ${S.status === 'ready' ? '' : 'disabled'}>` : ''}
         ${S.canWrite ? '<div class="rl-minor"><button data-fx="templates">From template</button><span aria-hidden="true">·</span><button data-fx="bin">Recycle bin</button></div>' : ''}
       </div>
       ${S.isGuest ? '<p class="rail-note">You’re a guest: you see only the boards shared with you. You can read items, post updates, and email or text their leads.</p>' : ''}
@@ -1936,7 +1993,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   }
   function filterChips(b) {
     return `${filterCount() ? `<button class="btn" data-act="clear-filters">Filtered · ${filterCount()} ✕</button>` : ''}
-        ${S.sort ? `<button class="btn" data-act="clear-sort">Sorted: ${esc(S.sort.col === 'name' ? 'Name' : ((b.columns.find(c => c.id === S.sort.col) || {}).title || ''))} ${S.sort.dir === 'desc' ? '↓' : '↑'} ✕</button>` : ''}
+        ${S.sort ? `<button class="btn" data-act="clear-sort">Sorted: ${esc(S.sort.col === 'name' ? 'Name' : ((b.columns.find(c => c.id === S.sort.col) || {}).title || ''))} ${S.sort.dir === 'desc' ? '↓' : '↑'}${S.sort.then && S.sort.then.length ? ' +' + S.sort.then.length : ''} ✕</button>` : ''}
         ${S.hidden.size ? `<button class="btn" data-act="hidden-cols">Hidden columns · ${S.hidden.size}</button>` : ''}`;
   }
   const personFilter = b => { const ppl = peopleOnBoard(b); return ppl.length ? `<select class="kbd-select" id="person-filter" aria-label="Filter by person"><option value="">Person: everyone</option>${ppl.map(p => `<option value="${esc(p)}" ${p === S.person ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>` : ''; };
@@ -1967,9 +2024,10 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     // Desktop header, laid out like Monday: name and board actions / view tabs / one toolbar for this view
     head.innerHTML = `
       <div class="head-row hd-title">
-        <input class="board-title" id="board-title" value="${esc(b.name)}" title="${esc(b.name)}" size="${Math.max(4, Math.min(40, String(b.name || '').length + 1))}" aria-label="Board name" ${S.canWrite && (S.isOwner || (S.me && b.createdBy === S.me.id)) ? '' : 'readonly'}>
+        <input class="board-title" id="board-title" value="${esc(b.name)}" title="${esc(b.name)}" size="${Math.max(4, Math.min(40, String(b.name || '').length + 1))}" aria-label="Board name" ${S.canWrite && boardOwner(b) ? '' : 'readonly'}>
         <select class="board-select hd-switch" id="board-select" aria-label="Switch board" title="Switch board">${opts}</select>
         ${S.isGuest ? '<span class="pill guest-badge" title="You see only the boards shared with you">Guest</span>' : ''}
+        ${!S.isGuest && editLevelOf(b) ? `<span class="pill guest-badge" title="${editLevelOf(b) === 'view' ? 'Only admins and the board’s owners can change this board. You can still post updates and email or text its leads.' : 'You can work the items. Only admins and the board’s owners change its columns, groups, automations and name.'}">${editLevelOf(b) === 'view' ? 'View only' : 'Edit content'}</span>` : ''}
         <span class="spacer"></span>
         <div class="hd-actions">
           ${S.isGuest ? '' : `<button class="btn" data-act="automations" title="Automations on this board">${IC_BOLT}Automate · ${nAuto}</button>`}
@@ -1984,11 +2042,14 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         ${S.canWrite ? '<button class="btn primary" data-act="new-item">+ New item</button>' : ''}
         <label class="hd-search">${IC_SEARCH}<input class="search" id="search" type="search" placeholder="Search" value="${esc(S.search)}" aria-label="Search this board"></label>
         ${personFilter(b)}
+        ${window.KSAdvFilter ? `<button class="btn hd-ghost" data-adv="filter" title="Filter by any column: is, contains, empty, before, after… with And / Or" aria-pressed="${advCount() > 0}">Filter${advCount() ? ' · ' + advCount() : ''}</button><button class="btn hd-ghost" data-adv="sort" title="Sort by one or more columns" aria-pressed="${!!S.sort}">Sort${S.sort && S.sort.then && S.sort.then.length ? ' · ' + (1 + S.sort.then.length) : ''}</button>` : ''}
         ${viewControls(b)}
         ${filterChips(b)}
-        ${S.view === 'table' && S.canWrite && (filterCount() || S.sort || S.person || S.hidden.size) ? '<button class="btn" data-act="save-view">Save as view</button>' : ''}
+        ${canUpdateView() ? '<button class="btn primary" data-act="update-sv" title="Save these filters, sort and columns into this view">Update view</button>' : ''}
+        ${canSaveView() ? '<button class="btn" data-act="save-view">Save as view</button>' : ''}
+        ${ownView() ? '<button class="btn" data-act="rename-view">Rename view</button>' : ''}
         ${curView() && curView().source !== 'monday' && S.canWrite ? `<button class="btn" data-act="delete-view">${S.confirmDelete === 'v:' + S.viewId ? 'Click again to delete view' : 'Delete view'}</button>` : ''}
-        ${S.canWrite ? '<button class="btn hd-ghost" data-act="add-column">+ Column</button>' : ''}
+        ${canShape() ? '<button class="btn hd-ghost" data-act="add-column">+ Column</button>' : ''}
         <span class="spacer"></span>
         ${count}
       </div>`;
@@ -2076,7 +2137,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       if (ended.length) toast(ended.map(x => `${x.channel === 'email' ? 'Mass email' : 'Mass text'} ${x.status === 'stopped' ? 'stopped' : 'done'}: ${x.sent} sent, ${x.failed} failed, ${x.skipped} skipped.`).join(' '));
       if (!live.length) { if (el) el.remove(); return; }
       if (!el) { el = document.createElement('div'); el.id = 'blast-pill'; el.className = 'blast-pill'; document.body.appendChild(el); }
-      el.innerHTML = live.map(x => `<span>${x.channel === 'email' ? '✉ Mass email' : '💬 Mass text'}: ${x.sent} of ${x.total} sent${x.failed ? ` · ${x.failed} failed` : ''}${x.skipped ? ` · ${x.skipped} skipped` : ''}${x.held ? ` · ${x.held} waiting for 9am their time` : ''}</span><button class="btn" data-act="blast-stop" data-id="${esc(x.id)}">Stop</button>`).join('');
+      el.innerHTML = live.map(x => x.sendAt ? `<span>${x.channel === 'email' ? '✉ Mass email' : '💬 Mass text'} to ${x.total} scheduled for ${esc(new Date(x.sendAt).toLocaleString('en-CA', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</span><button class="btn" data-act="blast-stop" data-id="${esc(x.id)}">Cancel</button>` : `<span>${x.channel === 'email' ? '✉ Mass email' : '💬 Mass text'}: ${x.sent} of ${x.total} sent${x.failed ? ` · ${x.failed} failed` : ''}${x.skipped ? ` · ${x.skipped} skipped` : ''}${x.held ? ` · ${x.held} waiting for 9am their time` : ''}</span><button class="btn" data-act="blast-stop" data-id="${esc(x.id)}">Stop</button>`).join('');
       blastTimer = setTimeout(pollBlasts, 5000);
     }).catch(() => { blastTimer = setTimeout(pollBlasts, 15000); });
   }
@@ -2089,15 +2150,16 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     return `<h3>${esc(b.name)}</h3>
       <p>${visibleItems().length.toLocaleString('en-CA')} of ${S.items.length.toLocaleString('en-CA')} items${S.person ? ' · ' + esc(S.person) : ''}</p>
       ${personFilter(b) ? `<div class="form-row">${personFilter(b)}</div>` : ''}
-      ${row(`${S.isGuest ? '' : it('data-fx="activity"', 'Activity', 'Every change on this board')}
+      ${row(`${window.KSAdvFilter ? it('data-adv="filter"', 'Filter' + (advCount() ? ' · ' + advCount() : ''), 'Status, date, amount, any column · And / Or') + it('data-adv="sort"', 'Sort', S.sort ? 'By ' + esc(S.sort.col === 'name' ? 'Item name' : ((b.columns.find(c => c.id === S.sort.col) || {}).title || '')) + (S.sort.then && S.sort.then.length ? ' + ' + S.sort.then.length + ' more' : '') : 'One or more columns') : ''}
+        ${S.isGuest ? '' : it('data-fx="activity"', 'Activity', 'Every change on this board')}
         ${S.isGuest ? '' : it('data-act="automations"', 'Automations', vc + ' on')}
-        ${S.canWrite ? it('data-act="add-column"', '+ Column', 'Add a column to this board') : ''}
+        ${canShape() ? it('data-act="add-column"', '+ Column', 'Add a column to this board') : ''}
         ${it('data-act="export-menu" data-sheet="1"', 'Export', 'Download this view as a spreadsheet')}
         ${S.canWrite ? it('data-act="import"', 'Import', 'Add items from a CSV or Excel file') : ''}
         ${S.isOwner ? it('data-act="access"', 'Access', b.access && b.access.private ? `Private · ${(b.access.members || []).length} ${(b.access.members || []).length === 1 ? 'person' : 'people'}` : 'Open to everyone') : ''}
         ${S.isGuest ? '' : it('data-fx="search"', 'Search every board', '')}
         ${S.isGuest ? '' : it('data-fx="board-menu"', 'More', 'Duplicate, templates, connect boards, forms, recycle bin')}`)}
-      ${S.view === 'table' && S.canWrite && (filterCount() || S.sort || S.person || S.hidden.size) ? '<div class="form-row"><button class="btn" data-act="save-view">Save as view</button></div>' : ''}
+      ${canUpdateView() || canSaveView() || ownView() ? `<div class="form-row">${canUpdateView() ? '<button class="btn primary" data-act="update-sv">Update view</button>' : ''}${canSaveView() ? '<button class="btn" data-act="save-view">Save as view</button>' : ''}${ownView() ? '<button class="btn" data-act="rename-view">Rename view</button>' : ''}</div>` : ''}
       ${curView() && curView().source !== 'monday' && S.canWrite ? `<div class="form-row"><button class="btn" data-act="delete-view">${S.confirmDelete === 'v:' + S.viewId ? 'Tap again to delete view' : 'Delete view'}</button></div>` : ''}
       <div><button class="btn" data-act="close-modal-btn">Close</button></div>`;
   }
@@ -2126,9 +2188,12 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     });
     const view = curView(); if (view && b) list = list.filter(i => window.KSViewFilters ? KSViewFilters.matches(view, b, i, { me: S.me }) : (view.rules || []).every(r => viewMatch(b, i, r)));
     Object.entries(S.filters).forEach(([cid, vals]) => { if (vals && vals.length) list = list.filter(i => vals.includes(String((i.values || {})[cid] ?? ''))); });
+    { const am = b && window.KSAdvFilter && KSAdvFilter.matcher(b, { me: S.me }); if (am) list = list.filter(am); }
     const sortBy = S.sort || (view && view.sort);
     if (sortBy && b) {
-      const c = sortBy.col === 'name' ? null : b.columns.find(x => x.id === sortBy.col);
+      // several levels, like Monday: sort by the first column, then the next ones where values tie
+      const cmps = [sortBy, ...(Array.isArray(sortBy.then) ? sortBy.then : [])].filter(s2 => s2 && s2.col && (s2.col === 'name' || b.columns.some(x => x.id === s2.col))).map(s2 => {
+      const c = s2.col === 'name' ? null : b.columns.find(x => x.id === s2.col);
       const key = i => {
         if (!c) return (i.name || '').toLowerCase();
         if (c.type === 'formula') { const r = formulaResult(b, i, c); if (r.error || r.value == null || r.value === '') return null; return typeof r.value === 'number' ? r.value : String(r.value).toLowerCase(); }
@@ -2139,8 +2204,10 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         if (c.type === 'number') return Number(v);
         return String(v).toLowerCase();
       };
-      const d = sortBy.dir === 'desc' ? -1 : 1;
-      list.sort((x, y) => { const a = key(x), z = key(y); if (a === null && z === null) return 0; if (a === null) return 1; if (z === null) return -1; return (typeof a === 'string' && typeof z === 'string' ? a.localeCompare(z, undefined, { sensitivity: 'base', numeric: true }) : (a < z ? -1 : a > z ? 1 : 0)) * d; });
+      const d = s2.dir === 'desc' ? -1 : 1, keys = new Map(list.map(i => [i, key(i)]));
+      return (x, y) => { const a = keys.get(x), z = keys.get(y); if (a === null && z === null) return 0; if (a === null) return 1; if (z === null) return -1; return (typeof a === 'string' && typeof z === 'string' ? a.localeCompare(z, undefined, { sensitivity: 'base', numeric: true }) : (a < z ? -1 : a > z ? 1 : 0)) * d; };
+      });
+      if (cmps.length) list.sort((x, y) => { for (const f of cmps) { const r = f(x, y); if (r) return r; } return 0; });
     }
     return list;
   }
@@ -2186,6 +2253,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       const chips = fileList(v).map((f, k) => `<span class="file-chip"><a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.name)}" ${String(f.url).startsWith('/api/files/') ? 'download' : ''}>${esc(f.name)}</a>${canEd && inDrawer ? `<button class="icon-btn" data-act="file-remove" ${at} data-k="${k}" aria-label="Remove ${esc(f.name)}" title="Remove">×</button>` : ''}</span>`).join('');
       return `<div class="file-cell">${chips}${canEd ? `<button class="icon-btn file-add" data-act="file-add" ${at} title="Add file" aria-label="Add file to ${esc(col.title)}">${inDrawer || !chips ? '+ Add file' : '+'}</button>` : ''}</div>`;
     }
+    if (col.source === 'last_updated') { const lu = lastUpdatedIso(item, v); return `<div class="ro" title="${esc(lu ? new Date(lu).toLocaleString('en-CA') : '')}">${esc(lu ? fmtTime(lu) : v)}</div>`; }
     if (col.readonly) return `<div class="ro" title="${esc(v)}">${esc(v)}</div>`;
     if (col.long && inDrawer) return `<textarea ${base} rows="3" style="height:auto;padding:8px 10px;resize:vertical">${esc(v)}</textarea>`;
     switch (col.type) {
@@ -2344,7 +2412,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     const colgroup = `<colgroup><col style="width:${nameW()}px">${cells.map(c => `<col style="width:${isSp(c) ? c.sp : colW(c)}px">`).join('')}<col></colgroup>`;
     const sortMark = id => S.sort && S.sort.col === id ? `<span class="th-sort">${S.sort.dir === 'desc' ? '↓' : '↑'}</span>` : '';
     const head = cells.map(c => !isSp(c) ? `<th class="w-${c.type}" data-ci="${ciOf(c)}" draggable="true" data-coldrag="${esc(c.id)}"><button class="col-head" data-act="col-menu" data-col="${esc(c.id)}" title="${isLocked(c, b) ? (colEditable(c, b) ? 'Locked: you can still change it' : 'Locked: only admins can change it') + '. ' : ''}${esc(c.title)}: sort, filter or hide">${isLocked(c, b) ? IC.lock : ''}<span class="col-t">${esc(c.title)}</span> ${sortMark(c.id)}${(S.filters[c.id] || []).length ? '<span class="th-filter" title="Filtered"></span>' : ''}</button></th>` : '<th class="tsp"></th>').join('');
-    const addColTh = S.canWrite ? '<th class="add-col"><button data-act="add-column" aria-label="Add column" title="Add column">+</button></th>' : '<th class="add-col"></th>';
+    const addColTh = canShape() ? '<th class="add-col"><button data-act="add-column" aria-label="Add column" title="Add column">+</button></th>' : '<th class="add-col"></th>';
     const limit = S.shown[g.id] || PAGE, allSel = gi.length && gi.every(i => S.selected.has(i.id));
     if (!allSel && gi.some(i => S.selected.has(i.id))) queueMicrotask(selGroupMarks); // part of the group ticked: show the dash once it's on the page
     const rows = gi.slice(0, limit).map(i => tvRow(b, g, i, cells, span)).join('');
@@ -2356,11 +2424,11 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   const tvPlaceholder = (g, gi, h) => `<div class="tablewrap tv-ph" data-ph="${esc(g.id)}" style="height:${h || tvEstimate(g, gi)}px" aria-busy="true"></div>`;
   function tvGroupHead(g, gi, open) {
     return `<div class="group-head" data-dropgroup="${esc(g.id)}">
-          ${S.canWrite && !S.isGuest ? `<span class="grip g-grip" draggable="true" data-groupdrag="${esc(g.id)}" title="Drag to reorder groups" aria-hidden="true">⋮⋮</span>` : ''}<button class="caret" data-act="collapse" data-group="${esc(g.id)}" aria-expanded="${open}" aria-label="Show or hide ${esc(g.name)}"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
-          <input class="group-name" data-edit="group-name" data-group="${esc(g.id)}" value="${esc(g.name)}" title="${esc(g.name)}" aria-label="Group name" ${S.canWrite ? '' : 'readonly'}>
+          ${canShape() && !S.isGuest ? `<span class="grip g-grip" draggable="true" data-groupdrag="${esc(g.id)}" title="Drag to reorder groups" aria-hidden="true">⋮⋮</span>` : ''}<button class="caret" data-act="collapse" data-group="${esc(g.id)}" aria-expanded="${open}" aria-label="Show or hide ${esc(g.name)}"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+          <input class="group-name" data-edit="group-name" data-group="${esc(g.id)}" value="${esc(g.name)}" title="${esc(g.name)}" aria-label="Group name" ${canShape() ? '' : 'readonly'}>
           <span class="group-count">${gi.length} ${gi.length === 1 ? 'item' : 'items'}</span>
-          ${S.canWrite && !S.isGuest && (board() || { groups: [] }).groups.findIndex(x => x.id === g.id) > 0 ? `<button class="icon-btn g-up" data-act="group-up" data-group="${esc(g.id)}" aria-label="Move ${esc(g.name)} up">Move up</button>` : ''}
-          ${S.canWrite ? `<button class="icon-btn" data-act="group-color" data-group="${esc(g.id)}">Colour</button>
+          ${canShape() && !S.isGuest && (board() || { groups: [] }).groups.findIndex(x => x.id === g.id) > 0 ? `<button class="icon-btn g-up" data-act="group-up" data-group="${esc(g.id)}" aria-label="Move ${esc(g.name)} up">Move up</button>` : ''}
+          ${canShape() ? `<button class="icon-btn" data-act="group-color" data-group="${esc(g.id)}">Colour</button>
           <button class="icon-btn" data-act="delete-group" data-group="${esc(g.id)}">${S.confirmDelete === 'g:' + g.id ? (n => n ? `Delete group and ${n} lead${n === 1 ? '' : 's'}` : 'Click again to delete')(S.items.filter(i => i.group === g.id).length) /* every lead in it goes, also those a search or filter hides */ : 'Delete'}</button>` : ''}
         </div>`;
   }
@@ -2383,7 +2451,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     if (TV.lazy) requestAnimationFrame(tvCheck);
     if (S.flash) requestAnimationFrame(tvShowFlash);
     const hiddenNote = narrowed && b.groups.some(g => !tvGroupItems(g).length) && !groups ? '<div class="empty"><h3>Nothing matches</h3>Clear the search or filters to see every group.</div>' : '';
-    return hiddenNote + `<div class="tv-groups">${groups}</div>` + orphanNote + (S.canWrite ? `<button class="btn add-group tv-stick" data-act="add-group">+ Add group</button>` : '');
+    return hiddenNote + `<div class="tv-groups">${groups}</div>` + orphanNote + (canShape() ? `<button class="btn add-group tv-stick" data-act="add-group">+ Add group</button>` : '');
   }
   // the item you just added: scroll it into view and flash it (on a sorted board it can land anywhere)
   function tvShowFlash() {
@@ -2706,7 +2774,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       else {
         const fields = b.columns.map(c => `<div class="f-label">${isLocked(c, b) ? IC.lock : ''}${esc(c.title)}</div><div class="f-value ${c.format === 'currency' ? 'currency' : ''}" ${c.format === 'currency' ? 'style="position:relative"' : ''}${unitAttr(c)}>${c.format === 'currency' ? '<span style="position:absolute;left:10px;color:var(--muted);font-family:var(--f-data)">$</span>' : ''}${cellEditor(c, i, true)}</div>`).join('');
         const groupSel = `<div class="f-label">Group</div><div class="f-value"><select class="kbd-select" data-edit="group" data-item="${esc(i.id)}" ${S.canWrite ? '' : 'disabled'} aria-label="Group">${b.groups.map(g => `<option value="${esc(g.id)}" ${g.id === i.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}${b.groups.some(g => g.id === i.group) ? '' : '<option selected>Pick a group</option>'}</select></div>`;
-        const updates = (i.updates || []).slice().reverse().map(u => `<div class="update"><div class="u-meta"><b data-uid="${esc(u.by)}">${esc(u.byName || 'Someone')}</b><span>${esc(fmtTime(u.at))}</span></div>${u.text ? `<div class="u-text">${esc(u.text)}</div>` : ''}${(u.files || []).length ? `<div class="file-cell" style="flex-wrap:wrap;padding:0;min-height:0">${u.files.map(f => safeUrl(f.url) ? `<span class="file-chip" style="padding-right:10px"><a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.name)}" ${String(f.url).startsWith('/api/files/') ? 'download' : ''}>📎 ${esc(f.name)}</a></span>` : `<span class="file-chip" style="padding-right:10px">📎 ${esc(f.name)}</span>`).join('')}</div>` : ''}${(u.replies || []).map(rp => `<div class="update" style="margin:6px 0 0 18px"><div class="u-meta"><b>${esc(rp.byName || 'Someone')}</b><span>${esc(fmtTime(rp.at))}</span></div><div class="u-text">${esc(rp.text)}</div></div>`).join('')}</div>`).join('');
+        const updates = window.SolverUpdates ? SolverUpdates.list(b, i) : (i.updates || []).slice().reverse().map(u => `<div class="update"><div class="u-meta"><b data-uid="${esc(u.by)}">${esc(u.byName || 'Someone')}</b><span>${esc(fmtTime(u.at))}</span></div>${u.text ? `<div class="u-text">${esc(u.text)}</div>` : ''}${(u.files || []).length ? `<div class="file-cell" style="flex-wrap:wrap;padding:0;min-height:0">${u.files.map(f => safeUrl(f.url) ? `<span class="file-chip" style="padding-right:10px"><a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.name)}" ${String(f.url).startsWith('/api/files/') ? 'download' : ''}>📎 ${esc(f.name)}</a></span>` : `<span class="file-chip" style="padding-right:10px">📎 ${esc(f.name)}</span>`).join('')}</div>` : ''}${(u.replies || []).map(rp => `<div class="update" style="margin:6px 0 0 18px"><div class="u-meta"><b>${esc(rp.byName || 'Someone')}</b><span>${esc(fmtTime(rp.at))}</span></div><div class="u-text">${esc(rp.text)}</div></div>`).join('')}</div>`).join('');
         const sys = a => a.by === 'automation' || a.by === 'import' || a.by === 'seed';
         if (S.drawerTab === 'activity') S.drawerTab = 'history'; // the old "Activity log" tab is part of History now
         // computers: a wide, Monday-style lead panel (all fields as a form on the left, updates on the right)
@@ -2732,7 +2800,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
             ${(b.subColumns || []).length || (i.subitems || []).length ? `<div><h4 class="sec-title">Subitems · ${(i.subitems || []).length}</h4>${subTable(b, i)}</div>` : ''}
             ${S.canWrite ? `<div><button class="btn danger" data-act="delete-item" data-item="${esc(i.id)}">${S.confirmDelete === 'i:' + i.id ? 'Click again to delete this item' : 'Delete item'}</button></div>` : ''}` : ''}
             ${S.drawerTab === 'updates' ? `<div>
-              ${S.canWrite || S.isGuest ? `<div class="composer"><textarea id="update-text" placeholder="Write an update. Call notes, next steps, what the client said. Type @ and a name to notify a teammate."></textarea>
+              ${S.canWrite || S.isGuest || notesOnly(b) ? `<div class="composer"><textarea id="update-text" placeholder="Write an update. Call notes, next steps, what the client said. Type @ and a name to notify a teammate."></textarea>
                 ${S.draftFiles.length ? `<div class="file-cell" style="flex-wrap:wrap;padding:0">${S.draftFiles.map((f, k) => `<span class="file-chip"><a href="${esc(f.url)}" target="_blank" rel="noopener" download>${esc(f.name)}</a><button class="icon-btn" data-act="draft-file-remove" data-k="${k}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join('')}</div>` : ''}
                 <div class="form-row"><button class="btn primary" data-act="post-update" data-item="${esc(i.id)}">Post update</button><button class="btn" data-act="attach-update" data-item="${esc(i.id)}">${S.uploading ? 'Uploading…' : 'Attach file'}</button></div></div>` : ''}
               <div style="margin-top:12px">${updates || '<p class="rail-note">No updates yet. Post the first one above.</p>'}</div></div>` : ''}
@@ -2765,7 +2833,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         </div>
         <button class="bb-close" data-act="bulk-clear" aria-label="Clear selection" title="Clear selection">${I.x}</button></div>`;
     }
-    if (S.modal && (b || ['team', 'boards', 'profile', 'integrations', 'notifs', 'security'].includes(S.modal.type))) html += `<div class="modal-wrap" data-act="close-modal"><div class="modal" role="dialog" aria-modal="true">${renderModal(b)}</div></div>`;
+    if (S.modal && (b || ['team', 'boards', 'profile', 'integrations', 'notifs', 'mywork', 'security'].includes(S.modal.type))) html += `<div class="modal-wrap" data-act="close-modal"><div class="modal" role="dialog" aria-modal="true">${renderModal(b)}</div></div>`;
     if (S.pop && b) html += renderPop(b);
     const layer = $('#layer');
     const draft = $('#update-text') ? $('#update-text').value : '';
@@ -2887,7 +2955,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         ${filt}
         ${(S.colOrder || []).length ? '<button class="pop-btn" data-act="reset-colorder">Reset my column order</button>' : ''}
         ${c.id !== 'name' ? `<button class="pop-btn" data-act="hide-col" data-col="${esc(c.id)}">Hide column</button>
-        <button class="pop-btn" data-act="col-settings" data-col="${esc(c.id)}">Rename, move or delete…</button>` : ''}
+        <button class="pop-btn" data-act="col-settings" data-col="${esc(c.id)}">${c.type === 'status' ? 'Edit labels, rename, move…' : c.type === 'number' ? 'Unit, rename, move…' : 'Rename, move or delete…'}</button>` : ''}
       </div>`;
     }
     if (p.type === 'hidden') {
@@ -2987,6 +3055,11 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       return `<h3>Save as view</h3><p>Saves the current filters, person, sort and visible columns as a tab on this board, for everyone.</p>
         <div class="form-row"><input class="field-input" id="sv-name" placeholder="View name, e.g. My follow-ups" style="flex:1 1 220px"><button class="btn primary" data-act="do-save-view">Save view</button><button class="btn" data-act="close-modal-btn">Cancel</button></div>`;
     }
+    if (m.type === 'rename-view') {
+      const v = ((b || {}).views || []).find(x => x.id === m.id);
+      return `<h3>Rename view</h3>
+        <div class="form-row"><input class="field-input" id="rv-name" maxlength="80" value="${esc(v ? v.name : '')}" aria-label="View name" style="flex:1 1 220px"><button class="btn primary" data-act="do-rename-view">Rename</button><button class="btn" data-act="close-modal-btn">Cancel</button></div>`;
+    }
     if (m.type === 'integrations') {
       const I = m.data; const EV = ['item.created', 'item.updated', 'item.moved', 'item.status_changed', 'item.deleted', 'update.created', 'reminder.due', 'button.pressed', 'automation.webhook'];
       const evName = { 'item.created': 'New item', 'item.updated': 'Item changed', 'item.moved': 'Moved to a group', 'item.status_changed': 'Status changed', 'item.deleted': 'Item deleted', 'update.created': 'Update posted', 'reminder.due': 'Date reminder (Monday “when date arrives”)', 'button.pressed': 'Button pressed (Build Application, Send to Scarlett…)', 'automation.webhook': 'Automation sent to a tool' };
@@ -3055,6 +3128,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         <div class="pf-group">
           ${row('security', PI.shield, 'Security', twofa ? 'Two-factor is on' : '<span class="pf-warn">Two-factor is off · turn it on</span>')}
           ${row('notifs', IC.bell.replace('<svg ', '<svg fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '), 'Notifications', S.notifs.unread ? `${S.notifs.unread} new` : 'All caught up')}
+          ${row('mywork', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg>', 'My work', 'Your leads by follow-up date')}
           ${window.SolverExt ? row('pf-page', PI.phone, 'Alerts', 'Phone, desktop and email', 'data-page="alerts"') : ''}
           ${S.gmail && S.gmail.available && canSendMsgs() ? row('gmail', IC_MAIL.replace('<svg ', '<svg fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" '), S.gmail.connected ? 'Gmail connected' : 'Connect Gmail', S.gmail.connected ? esc(S.gmail.connected.email) + ' · tap to disconnect' : '<span class="pf-warn">Send lead emails from your own Gmail</span>') : ''}
         </div>
@@ -3070,10 +3144,32 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     }
     if (m.type === 'notifs') {
       const bname = id => (S.boards.find(x => x.id === id) || {}).name || '';
-      const rows = S.notifs.items.map(n => `<div class="rule notif ${n.read ? 'read' : 'unread'}"><button class="notif-open" data-act="notif-open" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><span class="card-meta"><span>${esc(fmtTime(n.at))}</span>${bname(n.board) ? `<span>${esc(bname(n.board))}</span>` : ''}</span></button>${n.read ? '' : `<button class="icon-btn" data-act="notif-read" data-id="${esc(n.id)}">Mark read</button>`}</div>`).join('');
-      return `${m.fromProfile ? '<div class="pf-head"><button class="pf-back" data-act="notifs-back">‹ Back</button><h3 class="pf-title">Notifications</h3><button class="icon-round pf-x" data-act="close-modal-btn" aria-label="Close">✕</button></div>' : '<h3>Notifications</h3>'}<p>Mentions, assignments, automation alerts and date reminders for you. They stay inside Solver.ca.</p>
-        ${rows || '<p class="rail-note">Nothing yet. You’ll see it here when someone @mentions or assigns you.</p>'}
+      // Monday's bell filters: all, unread, I was mentioned (mentions and replies to me), assigned to me
+      const nf = S.notifFilter || 'all', NF = { all: () => true, unread: n => !n.read, mention: n => n.kind === 'mention' || n.kind === 'reply', assign: n => n.kind === 'assign' };
+      const filters = `<div class="form-row notif-filters" role="group" aria-label="Show">${[['all', 'All'], ['unread', 'Unread'], ['mention', 'Mentions'], ['assign', 'Assigned to me']].map(([k, l]) => `<button class="toggle" data-act="notif-filter" data-f="${k}" aria-pressed="${nf === k}">${l}</button>`).join('')}</div>`;
+      const rows = S.notifs.items.filter(NF[nf] || NF.all).map(n => `<div class="rule notif ${n.read ? 'read' : 'unread'}"><button class="notif-open" data-act="notif-open" data-id="${esc(n.id)}"><b>${esc(n.text)}</b><span class="card-meta"><span>${esc(fmtTime(n.at))}</span>${bname(n.board) ? `<span>${esc(bname(n.board))}</span>` : ''}</span></button>${n.read ? '' : `<button class="icon-btn" data-act="notif-read" data-id="${esc(n.id)}">Mark read</button>`}</div>`).join('');
+      return `${m.fromProfile ? '<div class="pf-head"><button class="pf-back" data-act="notifs-back">‹ Back</button><h3 class="pf-title">Notifications</h3><button class="icon-round pf-x" data-act="close-modal-btn" aria-label="Close">✕</button></div>' : '<h3>Notifications</h3>'}<p>Mentions, replies, assignments, updates on your leads, automation alerts and date reminders for you. Phone and email alerts are in Profile › Alerts.</p>
+        ${S.notifs.items.length ? filters : ''}
+        ${rows || (S.notifs.items.length ? '<p class="rail-note">Nothing here. Try All.</p>' : '<p class="rail-note">Nothing yet. You’ll see it here when someone @mentions or assigns you.</p>')}
         <div class="form-row">${S.notifs.unread ? '<button class="btn" data-act="notif-all">Mark all read</button>' : ''}<button class="btn" data-act="close-modal-btn">Close</button></div>`;
+    }
+    if (m.type === 'mywork') {
+      // Monday's "My work": every open lead assigned to me, across boards, by follow-up date
+      const head = m.fromProfile ? '<div class="pf-head"><button class="pf-back" data-act="notifs-back">‹ Back</button><h3 class="pf-title">My work</h3><button class="icon-round pf-x" data-act="close-modal-btn" aria-label="Close">✕</button></div>' : '<h3>My work</h3>';
+      const w = S.mywork;
+      if (!w) return `${head}<p class="rail-note">${m.error ? esc(m.error) : 'Gathering your leads…'}</p><div class="form-row"><button class="btn" data-act="close-modal-btn">Close</button></div>`;
+      const addDays = (k, n) => { const d = new Date(k + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+      const t = w.today, wk = addDays(t, 7), qf = String(m.q || '').trim().toLowerCase();
+      const items = w.items.filter(x => !qf || (x.name + ' ' + (x.last || '') + ' ' + (x.phone || '') + ' ' + x.boardName + ' ' + x.group + ' ' + ((x.status && x.status.label) || '')).toLowerCase().includes(qf));
+      const B = [['Overdue', x => x.date && x.date < t], ['Today', x => x.date === t], ['Next 7 days', x => x.date > t && x.date <= wk], ['Later', x => x.date > wk], ['No follow-up date', x => !x.date]];
+      const day = k => new Date(k + 'T12:00:00').toLocaleDateString('en-CA', { weekday: 'short', month: 'short', day: 'numeric' });
+      const row = x => `<button class="rule mw-row" data-act="mywork-open" data-board="${esc(x.board)}" data-item="${esc(x.id)}"><span class="mw-main"><b dir="auto">${esc(x.name || 'Untitled')}${x.last ? ' ' + esc(x.last) : ''}</b><span class="card-meta">${x.phone ? `<span>${esc(x.phone)}</span>` : ''}<span>${esc(x.boardName)}${x.group ? ' · ' + esc(x.group) : ''}</span>${x.date ? `<span${x.date < t ? ' class="mw-late"' : ''}>${esc(x.dateCol)}: ${esc(day(x.date))}</span>` : ''}</span></span>${x.status ? `<span class="pill" style="--c:${esc(x.status.color)};background:${esc(x.status.color)}">${esc(x.status.label)}</span>` : ''}</button>`;
+      const secs = B.map(([label, f]) => { const l = items.filter(f); return l.length ? `<details class="mw-sec" ${label === 'Later' || label === 'No follow-up date' ? '' : 'open'}><summary>${label} <span class="rl-count">${l.length}</span></summary>${l.slice(0, 200).map(row).join('')}${l.length > 200 ? `<p class="rail-note">and ${l.length - 200} more. Search to narrow it down.</p>` : ''}</details>` : ''; }).join('');
+      return `${head}<p>Open leads assigned to you on every board you can see, by follow-up date. Junk, signed and closed groups are left out.</p>
+        <input class="rail-input" id="mywork-q" placeholder="Search my work" value="${esc(m.q || '')}" aria-label="Search my work">
+        ${secs || `<p class="rail-note">${w.items.length ? 'Nothing matches.' : 'Nothing assigned to you right now.'}</p>`}
+        ${w.total > w.items.length ? `<p class="rail-note">Showing the first ${w.items.length} of ${w.total}.</p>` : ''}
+        <div class="form-row"><button class="btn" data-act="close-modal-btn">Close</button></div>`;
     }
     if (m.type === 'access') {
       const ac = b.access || { private: false, members: [] }, priv = !!ac.private;
@@ -3179,8 +3275,9 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       const em = m.channel === 'email', pv = m.preview;
       const groups = {}; (pv ? pv.skipped : []).forEach(x => { (groups[x.why] = groups[x.why] || []).push(x.name); });
       return `<h3>${m.items.length === 1 ? `${em ? 'Email' : 'Text'} ${esc((itemById(m.items[0]) || {}).name || '1 lead')}` : `${em ? 'Mass email' : 'Mass text'} · ${m.items.length} selected`}</h3>
-        <p class="rail-note" style="margin-top:0">${m.items.length === 1 ? `Sent from` : `Each lead gets their <b>own</b> ${em ? 'email' : 'text'}, sent one at a time from`} ${em ? 'the board rep’s Gmail' : 'the board rep’s RingCentral line'} (you’ll see exactly which after Check). Use <code>{first name}</code> to personalise.${em ? ' An unsubscribe line is added at the bottom.' : ' “Reply STOP to opt out.” is added at the end.'}</p>
+        <p class="rail-note" style="margin-top:0">${m.items.length === 1 ? `Sent from` : `Each lead gets their <b>own</b> ${em ? 'email' : 'text'}, sent one at a time from`} ${em ? 'the board rep’s Gmail' : 'the board rep’s RingCentral line'} (you’ll see exactly which after Check). Use <code>{first name}</code> or <b>Insert field</b> (any column, like <code>{Debt Amount}</code>) to personalise.${em ? ' An unsubscribe line is added at the bottom.' : ' “Reply STOP to opt out.” is added at the end.'}</p>
         <div class="em-form">
+          ${window.SolverMsg ? SolverMsg.bar(m) : ''}
           ${em ? `<input class="field-input" id="bl-subject" placeholder="Subject" value="${esc(m.subject || '')}" maxlength="300">` : ''}
           <textarea class="field-input" id="bl-text" rows="${em ? 9 : 4}" maxlength="${em ? 20000 : 600}" placeholder="${em ? 'Hi {first name},\n\n…' : 'Hi {first name}, it’s … from DebtSolvers Canada. …'}">${esc(m.text || '')}</textarea>
           ${em ? '' : `<span class="rail-note" id="bl-count">${(m.text || '').length}/600 characters</span>`}
@@ -3191,12 +3288,14 @@ html.mx-off.pet-docked .pet svg { animation: none; }
           ${Object.keys(groups).length ? `<details><summary>${pv.skipped.length} skipped</summary><ul>${Object.entries(groups).map(([why, names]) => `<li><b>${esc(why)}</b> (${names.length}): ${esc(names.slice(0, 8).join(', '))}${names.length > 8 ? '…' : ''}</li>`).join('')}</ul></details>` : ''}
           ${!em && pv.later ? `<p class="rail-note">${pv.later === pv.count ? (pv.count === 1 ? 'It’s' : 'They’re all') : `${pv.later} of these are`} outside 9am–8pm where the lead lives, so ${pv.later === 1 ? 'that text waits' : 'those texts wait'} until 9am their time.</p>` : ''}
           ${pv.count && !pv.sample && !(m.text || '').trim() ? '<p class="rail-note">Write the message to see how it will read.</p>' : ''}
-          ${(pv.unknown || []).length ? `<p class="em-warn">${esc(pv.unknown.join(', '))} won’t be filled in: it goes out as typed. Use {first name}, {name} or {rep}.</p>` : ''}
+          ${(pv.unknown || []).length ? `<p class="em-warn">${esc(pv.unknown.join(', '))} won’t be filled in: it goes out as typed. Use {first name}, {name}, {rep} or a column name from Insert field.</p>` : ''}
+          ${(pv.blank || []).length ? `<p class="rail-note">${pv.blank.map(x => `{${esc(x.col)}} is blank for ${x.count === pv.count ? (pv.count === 1 ? 'this lead' : 'all of them') : `${x.count} of them`}`).join('; ')}, so it’ll be left out of ${pv.count === 1 ? 'the message' : 'those messages'}.</p>` : ''}
           ${pv.sample ? `<div class="bl-sample"><span class="rail-note">How ${esc(pv.sample.name)} will see it</span>${em ? `<b>${esc(pv.sample.subject)}</b>` : ''}<div class="u-text">${esc(pv.sample.text)}</div></div>` : ''}
           ${pv.count > pv.limit ? `<p class="em-warn">That’s more than ${pv.limit}. Blasts this big need an admin to send them.</p>` : ''}
         </div>` : ''}
+        ${pv && pv.count && pv.count <= pv.limit && window.SolverMsg ? SolverMsg.later(m) : ''}
         <div class="form-row">
-          ${pv && pv.count && pv.count <= pv.limit ? `<button class="btn primary" data-act="blast-start" ${m.sending ? 'disabled' : ''}>${m.sending ? 'Starting…' : `Send to ${pv.count} lead${pv.count === 1 ? '' : 's'}`}</button>` : ''}
+          ${pv && pv.count && pv.count <= pv.limit ? `<button class="btn primary" data-act="blast-start" ${m.sending || (m.laterOn && !m.sendAt) ? 'disabled' : ''}>${m.sending ? 'Starting…' : `${m.laterOn && m.sendAt ? 'Schedule for' : 'Send to'} ${pv.count} lead${pv.count === 1 ? '' : 's'}`}</button>` : ''}
           <button class="btn ${pv ? '' : 'primary'}" data-act="blast-preview" ${m.checking ? 'disabled' : ''}>${m.checking ? 'Checking…' : pv ? 'Check again' : 'Check who gets it'}</button>
           <button class="btn" data-act="close-modal-btn">Cancel</button>
         </div>`;
@@ -3215,6 +3314,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
         <div class="em-form">
           <label class="em-row"><span>From</span><b>${esc(c.from ? (c.fromName ? c.fromName + ' · ' : '') + c.from : 'not set up')}</b></label>
           <label class="em-row"><span>To</span>${c.to.length > 1 ? `<select class="field-input" id="em-to">${c.to.map(x => `<option ${x === to ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : `<b>${esc(to || (badEm ? badEm + ' (not valid)' : 'no email on this lead'))}</b>`}</label>
+          ${window.SolverMsg && !c.blocked && c.canSend && !m.sending ? SolverMsg.bar(m) : ''}
           <input class="field-input" id="em-subject" placeholder="Subject" value="${esc(m.subject || '')}" maxlength="300" ${c.blocked || !c.canSend || m.sending ? 'disabled' : ''}>
           <textarea class="field-input" id="em-text" rows="10" maxlength="20000" placeholder="Write your email" ${c.blocked || !c.canSend || m.sending ? 'disabled' : ''}>${esc(m.text || '')}</textarea>
         </div>
@@ -3241,13 +3341,13 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       const c = b.columns.find(x => x.id === m.col);
       if (!c) return '<p>This column was removed.</p><div><button class="btn" data-act="close-modal-btn">Close</button></div>';
       return `<h3>${esc(c.title)}</h3><p>${esc(TYPES[c.type])} column${c.format === 'currency' ? ' in dollars' : ''}.</p>
-        ${S.canWrite ? `<div class="form-row"><label for="c-rename">Rename</label><input class="field-input" id="c-rename" value="${esc(c.title)}" style="flex:1 1 180px"><button class="btn primary" data-act="rename-column">Save</button></div>
+        ${canShape(b) ? `<div class="form-row"><label for="c-rename">Rename</label><input class="field-input" id="c-rename" value="${esc(c.title)}" style="flex:1 1 180px"><button class="btn primary" data-act="rename-column">Save</button></div>
         <div class="form-row">${(S.colOrder || []).length ? '<button class="btn" data-act="reset-colorder">Reset my column order</button>' : ''}<button class="btn" data-act="move-col" data-dir="-1">Move left</button><button class="btn" data-act="move-col" data-dir="1">Move right</button><span class="spacer"></span>
         <button class="btn danger" data-act="delete-column">${S.confirmDelete === 'c:' + c.id ? 'Click again to delete' : 'Delete column'}</button></div>` : ''}
-        ${c.type === 'formula' && S.canWrite ? `<div class="form-row"><label for="c-formula-edit">Formula</label><input class="field-input" id="c-formula-edit" value="${esc(String(c.formula || '').replace(/\{([^}]+)\}/g, (m0, id) => { const x = b.columns.find(k => k.id === id); return x ? `{${x.title}}` : m0; }))}" style="flex:1 1 240px"><button class="btn primary" data-act="save-formula">Save formula</button></div>` : ''}
-        ${c.type === 'status' && S.canWrite ? labelEditor(b, c) : ''}
-        ${c.type === 'number' && S.canWrite ? numFmtEditor(c) : ''}
-        ${c.type === 'dropdown' && S.canWrite ? `<div class="form-row"><label for="c-options-edit">Options</label><input class="field-input" id="c-options-edit" value="${esc((c.options || []).join(', '))}" placeholder="Comma-separated, e.g. AB, BC, QC" style="flex:1 1 240px"><button class="btn primary" data-act="save-options">Save options</button></div>` : ''}
+        ${c.type === 'formula' && canShape(b) ? `<div class="form-row"><label for="c-formula-edit">Formula</label><input class="field-input" id="c-formula-edit" value="${esc(String(c.formula || '').replace(/\{([^}]+)\}/g, (m0, id) => { const x = b.columns.find(k => k.id === id); return x ? `{${x.title}}` : m0; }))}" style="flex:1 1 240px"><button class="btn primary" data-act="save-formula">Save formula</button></div>` : ''}
+        ${c.type === 'status' && canShape(b) ? labelEditor(b, c) : ''}
+        ${c.type === 'number' && canShape(b) ? numFmtEditor(c) : ''}
+        ${c.type === 'dropdown' && canShape(b) ? `<div class="form-row"><label for="c-options-edit">Options</label><input class="field-input" id="c-options-edit" value="${esc((c.options || []).join(', '))}" placeholder="Comma-separated, e.g. AB, BC, QC" style="flex:1 1 240px"><button class="btn primary" data-act="save-options">Save options</button></div>` : ''}
         ${window.SolverExt ? SolverExt.colSettings(c, b) : ''}
         <div><button class="btn" data-act="close-modal-btn">Close</button></div>`;
     }
@@ -3263,7 +3363,17 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       return `<div class="rule perm-row"><div class="rule-text"><b>${lk ? IC.lock : ''}${esc(c.title)}</b>${lk ? `<input class="field-input" data-lock-emails="${esc(c.id)}" value="${esc((locks[c.id] || []).join(', '))}" placeholder="Also editable by (emails, comma-separated)" aria-label="People who can still edit ${esc(c.title)}" style="width:100%;margin-top:6px">` : ''}</div>
         <button class="toggle" data-act="perm-lock" data-col="${esc(c.id)}" aria-pressed="${lk}" title="Only admins${lk ? ' and the people listed' : ''} can change a locked column">${lk ? 'Locked' : 'Lock'}</button>
         <button class="toggle" data-act="perm-guest" data-col="${esc(c.id)}" aria-pressed="${ge.includes(c.id)}" title="Guests can change this column">Guests edit</button></div>`; }).join('');
-    return `<h3 style="font-size:16px">Members see only items assigned to them</h3>
+    const lvl = ['content', 'view'].includes(pm.level) ? pm.level : '', owners = pm.owners || [];
+    const maker = b.createdBy && S.team.find(u => u.id === b.createdBy);
+    return `<h3 style="font-size:16px">Who can edit this board</h3>
+      <p>Like Monday’s board permissions. Board owners and admins can always change everything; this sets what everyone else who sees the board may do. Everyone can still read the board, post updates and email or text its leads.</p>
+      <div class="form-row perm-levels">
+        <button class="toggle" data-act="perm-level" data-v="" aria-pressed="${lvl === ''}" title="Members change items, columns, groups and automations">Edit everything</button>
+        <button class="toggle" data-act="perm-level" data-v="content" aria-pressed="${lvl === 'content'}" title="Members work the items (values, new items, updates); only owners change columns, groups, automations and the name">Edit content</button>
+        <button class="toggle" data-act="perm-level" data-v="view" aria-pressed="${lvl === 'view'}" title="Only owners change anything; everyone else views and posts updates">View only</button></div>
+      <label class="rail-note" for="perm-owners">Board owners${maker && maker.role !== 'admin' ? ` (besides ${esc(maker.name)}, who made it)` : ''}</label>
+      <input class="field-input" id="perm-owners" data-perm-owners="1" value="${esc(owners.join(', '))}" placeholder="Emails, comma-separated (admins are always owners)" aria-label="Board owners" style="width:100%;margin:4px 0 12px">
+      <h3 style="font-size:16px">Members see only items assigned to them</h3>
       <p>Pick person columns. Members, viewers and guests then only see the items with their name in one of them (their Solver.ca name, or a first name nobody else on the team has). Admins always see everything.</p>
       <div class="form-row">${person.map(c => `<button class="toggle" data-act="perm-assigned" data-col="${esc(c.id)}" aria-pressed="${assigned.includes(c.id)}">${esc(c.title)}</button>`).join('') || '<span class="rail-note">This board has no person columns.</span>'}</div>
       <h3 style="font-size:16px">Column permissions</h3>
@@ -3310,24 +3420,36 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       case 'sheet-profile': S.modal = { type: 'profile' }; renderLayer(); break;
       case 'pf-page': if (S.modal && S.modal.type === 'profile') { S.modal.page = t.dataset.page || ''; renderLayer(); } break;
       case 'quick-new': { const b2 = board(); if (!S.canWrite) toast(S.isGuest ? 'Guests can’t add leads.' : 'You can view boards but not add leads.'); else if (b2 && b2.groups[0]) { S.page = 'board'; savePage(); render(); addItem(b2.groups[0].id, newItemName(b2), true); } else toast('Open a board first.'); break; }
-      case 'saved-view': { const sv = b && (b.views || []).find(v => v.id === t.dataset.id); S.viewId = t.dataset.id; saveSv(); S.view = sv && sv.type && (['kanban', 'calendar'].includes(sv.type) || (window.KSViews && KSViews.has(sv.type))) ? sv.type : 'table'; if (S.view !== 'table') S.selected = new Set(); } S.shown = {}; render(); break;
+      case 'saved-view': { const sv = b && (b.views || []).find(v => v.id === t.dataset.id); S.viewId = t.dataset.id; saveSv(); S.view = svType(sv); svCols(sv); if (S.view !== 'table') S.selected = new Set(); } S.shown = {}; render(); break;
       case 'save-view': S.modal = { type: 'save-view' }; renderLayer(); setTimeout(() => $('#sv-name') && $('#sv-name').focus(), 0); break;
       case 'do-save-view': { const name = ($('#sv-name').value || '').trim(); if (!name) return;
         // saved from inside another saved view: keep that view's filters (the new view shows what's on screen now)
-        const base = curView(), rules = base ? JSON.parse(JSON.stringify(base.rules || [])) : []; let groups = base && (base.groups || []).length ? JSON.parse(JSON.stringify(base.groups)) : null; const match = base && base.match === 'or' ? 'or' : 'and';
-        Object.entries(S.filters).forEach(([cid, vals]) => { if (vals && vals.length) rules.push({ col: cid, op: 'any', values: vals }); });
-        // the person filter matches any person column (Rep, Closer…), so the view does too
-        if (S.person) { const pcs = b.columns.filter(c => c.type === 'person'); if (pcs.length === 1 || (pcs.length && groups && match === 'or')) rules.push({ col: pcs[0].id, op: 'any', values: [S.person] }); else if (pcs.length) groups = [...(groups || []), { match: 'or', rules: pcs.map(c => ({ col: c.id, op: 'any', values: [S.person] })) }]; }
-        const v = { id: rid('v'), name, rules, ...(groups ? { groups, match } : {}), sort: S.sort || (base && base.sort) || null, columns: visCols(b).map(c => c.id), source: 'keystone', ...(window.KSViews && KSViews.has(S.view) ? { type: S.view, settings: KSViews.settings(S.view) } : {}) }; const views = [...(b.views || []), v]; patchBoard({ views }); localBoard({ views }); S.filters = {}; S.sort = null; S.person = ''; S.viewId = v.id; saveSv(); S.modal = null; toast(`Saved view “${name}”`); render(); break; }
+        const v = { id: rid('v'), name, ...viewFromScreen(b, curView()), source: 'keystone' }; const views = [...(b.views || []), v]; patchBoard({ views }); localBoard({ views }); S.filters = {}; S.sort = null; S.person = ''; S.adv = null; S.viewId = v.id; saveSv(); S.modal = null; toast(`Saved view “${name}”`); render(); break; }
+      case 'update-sv': { const v = ownView(); if (!v || !b) return; const nv = { ...v, ...viewFromScreen(b, v) }; if (!nv.groups) { delete nv.groups; delete nv.match; } const views = (b.views || []).map(x => x.id === v.id ? nv : x); patchBoard({ views }); localBoard({ views }); S.filters = {}; S.sort = null; S.person = ''; S.adv = null; if (S.modal && S.modal.type === 'board-sheet') S.modal = null; toast(`Updated view “${v.name}”`); render(); break; }
+      case 'rename-view': { const v = ownView(); if (!v) return; S.modal = { type: 'rename-view', id: v.id }; renderLayer(); setTimeout(() => { const i = $('#rv-name'); if (i) { i.focus(); i.select(); } }, 0); break; }
+      case 'do-rename-view': { const name = (($('#rv-name') || {}).value || '').trim().slice(0, 80), id = S.modal && S.modal.id; if (!name || !b || !id) return; const views = (b.views || []).map(x => x.id === id && x.source !== 'monday' ? { ...x, name } : x); patchBoard({ views }); localBoard({ views }); S.modal = null; toast(`Renamed view to “${name}”`); render(); break; }
       case 'delete-view': { if (S.confirmDelete !== 'v:' + S.viewId) { S.confirmDelete = 'v:' + S.viewId; renderHead(); if (S.modal) renderLayer(); return; } S.confirmDelete = null; const views = (b.views || []).filter(v => v.id !== S.viewId); S.viewId = null; saveSv(); patchBoard({ views }); localBoard({ views }); toast('View deleted'); break; }
       case 'view': S.viewId = null; saveSv(); S.view = t.dataset.v; if (S.view !== 'table') S.selected = new Set(); /* only the table shows what's ticked */ try { localStorage.setItem('ks-view', S.view); } catch (x) {} render(); break;
       case 'notifs': { const fromProfile = !!(S.modal && S.modal.type === 'profile'); S.pop = null; S.modal = { type: 'notifs', fromProfile }; renderLayer(); loadNotifs(); break; }
       case 'notifs-back': S.modal = { type: 'profile' }; renderLayer(); break;
       case 'notif-read': markRead([t.dataset.id]); break;
       case 'notif-all': markRead(null); break;
+      case 'notif-filter': S.notifFilter = t.dataset.f || 'all'; renderLayer(); break;
+      case 'mywork': { const fromProfile = !!(S.modal && S.modal.type === 'profile'); S.pop = null; S.modal = { type: 'mywork', fromProfile }; renderLayer(); loadMyWork(); break; }
+      case 'mywork-open': {
+        const bid = t.dataset.board, iid = t.dataset.item;
+        if (!S.boards.some(x => x.id === bid)) { toast('That board isn’t available to you any more.'); return; }
+        const mw = S.modal && S.modal.type === 'mywork' ? S.modal : null;
+        S.modal = null; S.page = 'board'; S.view = 'table'; savePage();
+        selectBoard(bid);
+        if (S.itemsLoaded && itemById(iid)) { S.openItem = iid; S.drawerTab = 'updates'; S.draftFiles = []; } else S.pendingOpen = iid;
+        S.mwBack = { fromProfile: !!(mw && mw.fromProfile), q: (mw && mw.q) || '' }; // like Monday: closing the lead goes back to My work, not the board
+        render(); break;
+      }
       case 'notif-open': {
         const n = S.notifs.items.find(x => x.id === t.dataset.id); if (!n) return;
         if (!n.read) markRead([n.id]);
+        if (n.kind === 'due') { S.modal = { type: 'mywork' }; renderLayer(); loadMyWork(); return; } // the morning "follow-ups due" note opens My work
         if (!n.board) return;
         if (!S.boards.some(x => x.id === n.board)) { toast('That board isn’t available to you any more.'); return; }
         S.modal = null; S.page = 'board'; S.view = 'table'; savePage();
@@ -3353,8 +3475,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       case 'file-remove': { const i = itemById(t.dataset.item); if (!i) return; const k = Number(t.dataset.k); const rest = fileList((i.values || {})[t.dataset.col]).filter((_, x) => x !== k); setValue(i.id, t.dataset.col, rest.length ? rest : ''); renderLayer(); break; }
       case 'attach-update': { const itemId = t.dataset.item; pickFiles().then(files => uploadFiles(files, itemId)).then(up => { if (up.length && S.openItem === itemId) { S.draftFiles = [...S.draftFiles, ...up]; renderLayer(); } }); break; }
       case 'draft-file-remove': S.draftFiles = S.draftFiles.filter((_, x) => x !== Number(t.dataset.k)); renderLayer(); break;
-      case 'open': S.draftFiles = []; S.openItem = t.dataset.item; S.drawerTab = (board() && board().form) ? 'fact' : 'updates'; renderLayer(); fillNames(); break;
-      case 'close-item': S.openItem = null; S.draftFiles = []; renderLayer(); break;
+      case 'open': S.mwBack = null; S.draftFiles = []; S.openItem = t.dataset.item; S.drawerTab = (board() && board().form) ? 'fact' : 'updates'; renderLayer(); fillNames(); break;
+      case 'close-item': S.openItem = null; S.draftFiles = []; if (!backToMyWork()) renderLayer(); break;
       case 'sub-status': { if (!S.canWrite) return; const r = t.getBoundingClientRect(); S.pop = { type: 'status', item: t.dataset.item, sub: t.dataset.sub, col: t.dataset.col, x: r.left, y: r.bottom + 4 }; renderLayer(); break; }
       case 'sub-del': { const item = itemById(t.dataset.item); if (!item) return; const subs = (item.subitems || []).filter(x => String(x.id) !== String(t.dataset.sub)); item.subitems = subs; patchItem(item.id, { $remove: { subitems: [String(t.dataset.sub)] } }).then(() => fx('subDeleted', board(), item)); scheduleRender(); break; }
       case 'subs': { const id = t.dataset.item; S.expanded.has(id) ? S.expanded.delete(id) : S.expanded.add(id); renderContent(); break; }
@@ -3453,7 +3575,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       case 'col-settings': S.pop = null; S.modal = { type: 'col-menu', col: t.dataset.col }; renderLayer(); break;
       case 'sort': S.sort = { col: t.dataset.col, dir: t.dataset.dir }; S.pop = null; S.shown = {}; render(); break;
       case 'clear-sort': S.sort = null; S.pop = null; render(); break;
-      case 'clear-filters': S.filters = {}; S.person = ''; S.shown = {}; render(); break;
+      case 'clear-filters': S.filters = {}; S.person = ''; S.adv = null; S.shown = {}; render(); break;
       case 'hide-col': S.hidden.add(t.dataset.col); saveHidden(); S.pop = null; render(); break;
       case 'hidden-cols': { const r = t.getBoundingClientRect(); S.pop = { type: 'hidden', x: r.left, y: r.bottom + 4 }; renderLayer(); break; }
       case 'show-all-cols': S.hidden = new Set(); saveHidden(); S.pop = null; render(); break;
@@ -3471,7 +3593,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
           KS.api('POST', '/api/blast/preview', body).then(r => { m.checking = false; m.preview = r; if (S.modal === m) renderLayer(); }).catch(e => { m.checking = false; m.preview = null; m.msg = e.message; if (S.modal === m) renderLayer(); });
         } else {
           m.sending = true; renderLayer();
-          KS.api('POST', '/api/blast/start', { ...body, expect: m.preview && m.preview.count }).then(r => { if (m.items.length === 1) delete EMAIL_DRAFTS['text:' + m.board + '/' + m.items[0]]; if (S.modal === m) { S.modal = null; renderLayer(); } S.selected = new Set(); render(); toast(r.total === 1 ? (r.held ? 'Queued: it’s outside 9am–8pm where the lead lives, so it goes at 9am their time. It shows on the lead’s Updates once sent.' : 'Sending now. It shows on the lead’s Updates.') : `Sending to ${r.total} leads, one at a time. Each one shows on the lead’s Updates.`); pollBlasts(); })
+          KS.api('POST', '/api/blast/start', { ...body, expect: m.preview && m.preview.count, sendAt: m.laterOn && m.sendAt ? m.sendAt : '' }).then(r => { if (m.items.length === 1) delete EMAIL_DRAFTS['text:' + m.board + '/' + m.items[0]]; if (S.modal === m) { S.modal = null; renderLayer(); } S.selected = new Set(); render(); toast(r.sendAt ? `Scheduled for ${new Date(r.sendAt).toLocaleString('en-CA', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}: ${r.total} lead${r.total === 1 ? '' : 's'}. Each one is checked again before it goes, and you can cancel it from the bar at the bottom.` : r.total === 1 ? (r.held ? 'Queued: it’s outside 9am–8pm where the lead lives, so it goes at 9am their time. It shows on the lead’s Updates once sent.' : 'Sending now. It shows on the lead’s Updates.') : `Sending to ${r.total} leads, one at a time. Each one shows on the lead’s Updates.`); pollBlasts(); })
             .catch(e => { m.sending = false; m.msg = e.message; if (S.modal === m) renderLayer(); });
         }
         break;
@@ -3568,6 +3690,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       case 'guest-board-remove': { const u = (S.modal.list || []).find(x => x.id === t.dataset.id); if (!u) return; const keep = S.boards.filter(x => x.id !== t.dataset.board && ((x.access || {}).members || []).map(e => String(e).toLowerCase()).includes(String(u.email).toLowerCase())).map(x => x.id); setGuestBoards(u, keep); break; }
       // ---- permissions (Access window, admins) ----
       case 'perm-lock': { const locks = { ...(permsOf(b).locks || {}) }; if (Object.prototype.hasOwnProperty.call(locks, t.dataset.col)) delete locks[t.dataset.col]; else locks[t.dataset.col] = []; savePerms({ locks }); break; }
+      case 'perm-level': { const v = ['content', 'view'].includes(t.dataset.v) ? t.dataset.v : ''; const { level, ...rest } = permsOf(b); savePerms(v ? { ...rest, level: v } : { ...rest, level: undefined }); toast(v === 'view' ? 'View only: only owners and admins can change this board' : v === 'content' ? 'Edit content: members work the items, owners change the structure' : 'Everyone who sees this board can edit everything'); renderLayer(); break; }
       case 'perm-guest': { const cur = new Set(permsOf(b).guestEdit || []); cur.has(t.dataset.col) ? cur.delete(t.dataset.col) : cur.add(t.dataset.col); savePerms({ guestEdit: [...cur] }); break; }
       case 'perm-assigned': { const cur = new Set(permsOf(b).assignedOnly || []); cur.has(t.dataset.col) ? cur.delete(t.dataset.col) : cur.add(t.dataset.col); savePerms({ assignedOnly: [...cur] }); break; }
       // ---- export and import ----
@@ -3704,6 +3827,17 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     if (!window.KS) return;
     try { const r = await KS.notifications(); S.notifs = { unread: r.unread, items: r.items }; renderRail(); renderNav(); if (S.modal && ['notifs', 'profile'].includes(S.modal.type)) renderLayer(); } catch (e) {}
   }
+  // A lead opened from My work closes back into My work (fresh, so a new follow-up date or status shows), like Monday.
+  function backToMyWork() {
+    const m = S.mwBack; S.mwBack = null; if (!m || S.modal) return false;
+    S.modal = { type: 'mywork', fromProfile: m.fromProfile, q: m.q }; renderLayer(); loadMyWork(); return true;
+  }
+  async function loadMyWork() {
+    if (!window.KS) return;
+    try { S.mywork = await KS.api('GET', '/api/mywork'); }
+    catch (e) { if (!S.mywork && S.modal && S.modal.type === 'mywork') S.modal.error = e.message || 'Couldn’t load your work.'; }
+    if (S.modal && S.modal.type === 'mywork') { const f = document.activeElement && document.activeElement.id === 'mywork-q'; renderLayer(); if (f) { const el = $('#mywork-q'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } }
+  }
   function markRead(ids) {
     S.notifs.items.forEach(n => { if (!ids || ids.includes(n.id)) n.read = true; });
     S.notifs.unread = S.notifs.items.filter(n => !n.read).length;
@@ -3732,8 +3866,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     const t = e.target, b = board();
     if (t.id === 'board-select') return selectBoard(t.value);
     if (t.id === 'c-type' && S.modal && S.modal.type === 'add-column') { S.modal.ctype = t.value; S.modal.ctitle = ($('#c-title') || {}).value || ''; renderLayer(); return; }
-    if (t.id === 'kanban-col') { S.kanbanCol = t.value; return renderContent(); }
-    if (t.id === 'cal-col') { S.calCol = t.value; return renderContent(); }
+    if (t.id === 'kanban-col') { S.kanbanCol = t.value; if (ownView()) renderHead(); return renderContent(); }
+    if (t.id === 'cal-col') { S.calCol = t.value; if (ownView()) renderHead(); return renderContent(); }
     if (t.id === 'ws-select') { S.ws = t.value; try { localStorage.setItem('ks-ws', S.ws); } catch (x) {} const first = wsBoards()[0]; S.summary = null; const sheet = S.modal && S.modal.type === 'boards' ? S.modal : null; if (first) selectBoard(first.id); if (sheet) S.modal = sheet; loadSummary(true); render(); return; }
     if (t.dataset && t.dataset.sel) { t.checked ? S.selected.add(t.dataset.sel) : S.selected.delete(t.dataset.sel); S.confirmDelete = null; selChanged(); return; }
     if (t.dataset && t.dataset.selgroup) { visibleItems().filter(i => i.group === t.dataset.selgroup).forEach(i => t.checked ? S.selected.add(i.id) : S.selected.delete(i.id)); selChanged(); return; }
@@ -3780,6 +3914,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       if (moved.length > 1) toast(`Moved ${moved.length} items to ${tb.name}`);
       S.selected = new Set(); render(); return;
     }
+    if (t.dataset && t.dataset.permOwners !== undefined) { const owners = [...new Set(t.value.split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(x => /^[^@\s]+@[^@\s]+$/.test(x)))]; savePerms({ owners }); toast(owners.length ? `Board owners: ${owners.join(', ')}` : 'No extra board owners'); return; }
     if (t.dataset && t.dataset.lockEmails !== undefined) { const locks = { ...(permsOf(b).locks || {}) }; locks[t.dataset.lockEmails] = t.value.split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(x => /^[^@\s]+@[^@\s]+$/.test(x)); savePerms({ locks }); return; }
     if (t.dataset && t.dataset.impMap !== undefined && S.modal && S.modal.type === 'import') { S.modal.mapping[Number(t.dataset.impMap)] = t.value; return; }
     if (t.id === 'imp-group' && S.modal) { S.modal.group = t.value; return; }
@@ -3828,6 +3963,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     }
     if (e.target.id === 'acc-email' && S.modal) S.modal.email = e.target.value; // survives live re-renders while typing
     if (e.target.id === 'board-filter') { S.boardFilter = e.target.value; renderRail(); }
+    if (e.target.id === 'mywork-q' && S.modal && S.modal.type === 'mywork') { S.modal.q = e.target.value; const pos = e.target.selectionStart; renderLayer(); const el = $('#mywork-q'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }
     if (e.target.id === 'pop-q') { const q = e.target.value.trim().toLowerCase(); e.target.closest('.pop').querySelectorAll('.chip[data-val]:not(.none)').forEach(c => { c.hidden = !!q && !c.textContent.toLowerCase().includes(q); }); return; }
     if (e.target.id === 'person-q' && S.pop) { S.pop.q = e.target.value; const pos = e.target.selectionStart; renderLayer(); const el = $('#person-q'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }
   });
@@ -3845,6 +3981,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   });
   document.addEventListener('keydown', e => {
     const t = e.target;
+    if (e.key === 'Enter' && t.id === 'rv-name') { e.preventDefault(); const rb = document.querySelector('#layer [data-act="do-rename-view"]'); if (rb) rb.click(); return; }
     if (e.key === 'Enter' && t.id === 'sv-name') { e.preventDefault(); const sb = document.querySelector('#layer [data-act="do-save-view"]'); if (sb) sb.click(); return; }
     if (e.key === 'Enter' && t.id === 'stripe-key') { e.preventDefault(); const kb = document.querySelector('#layer [data-act="stripe-key-save"]'); if (kb && !kb.disabled) kb.click(); return; }
     if (e.key === 'Enter' && t.id && /^np-(name|email|pw)$/.test(t.id)) { e.preventDefault(); const ab = document.querySelector('#layer [data-act="add-person"]'); if (ab) ab.click(); return; }
@@ -3860,7 +3997,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       if (!S.pop && !S.modal && t && t.id === 'update-text' && t.value.trim()) { t.blur(); return; } // a half-typed update: the first Esc only leaves the box
       if (!S.pop && S.modal && S.modal.type === 'security' && S.modal.codes) { S.modal.msg = 'Save your backup codes, then click “I saved them”. The old ones no longer work.'; renderLayer(); return; } // one-time codes screen: don't lose them
       if (!S.pop && S.modal && S.modal.type === 'email' && S.modal.sending) return; // the email is already on its way: Esc can't stop it
-      if (S.pop) { S.pop = null; renderLayer(); } else if (S.modal) { S.modal = null; renderLayer(); } else if (S.openItem) { S.openItem = null; renderLayer(); } else if (S.selected.size) { S.selected = new Set(); render(); } return; }
+      if (S.pop) { S.pop = null; renderLayer(); } else if (S.modal) { S.modal = null; renderLayer(); } else if (S.openItem) { S.openItem = null; if (!backToMyWork()) renderLayer(); } else if (S.selected.size) { S.selected = new Set(); render(); } return; }
     // Tab stays inside the open drawer (or window) until it's closed
     if (e.key === 'Tab') {
       // the topmost one wins: the Sequences window, then a pop-up, then a window, then the drawer
@@ -4031,8 +4168,8 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   function selectBoard(id) {
     if (!S.boards.some(b => b.id === id)) return;
     if (S.boardId === id && S.itemsUnsub) { render(); return; }
-    S.boardId = id; S.openItem = null; S.modal = null; S.pop = null; S.search = ''; S.person = ''; S.shown = {}; S.expanded = new Set();
-    S.sort = null; S.filters = {}; S.selected = new Set(); S.viewId = null; saveSv(); S.mSearch = false; loadHidden(); loadColOrder();
+    S.boardId = id; S.openItem = null; S.mwBack = null; S.modal = null; S.pop = null; S.search = ''; S.person = ''; S.shown = {}; S.expanded = new Set();
+    S.sort = null; S.filters = {}; S.adv = null; S.selected = new Set(); S.viewId = null; saveSv(); S.mSearch = false; loadHidden(); loadColOrder();
     try { S.collapsed = new Set(JSON.parse(localStorage.getItem('ks-collapsed-' + id) || '[]')); } catch (e) { S.collapsed = new Set(); }
     { const c = $('#content'); c.scrollTop = 0; c.scrollLeft = 0; c.parentElement.classList.remove("head-up"); document.body.classList.remove("head-up"); }
     S.ws = wsOf(S.boards.find(b => b.id === id)).id; try { localStorage.setItem('ks-ws', S.ws); } catch (e) {}
@@ -4330,7 +4467,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
       </div>
       <div class="home-boards"><div class="sec"><h2>Boards</h2>${sm.boards.length > 5 ? `<button data-act="sheet-boards">See all ${sm.boards.length}</button>` : ''}</div>
       <div class="glass list">${list || '<p class="home-skel">No boards yet.</p>'}</div></div>
-      <div class="home-fu"><div class="sec"><h2>Follow-ups</h2></div>
+      <div class="home-fu"><div class="sec"><h2>Follow-ups</h2><button data-act="mywork">My work</button></div>
       <section class="glass ov">
         <div class="ov-main"><div class="k">Due in the next 7 days</div><div class="v">${(f.dueToday + f.upcoming).toLocaleString('en-CA')}</div>
           <div class="ov-rows"><span><span>Due today</span><b>${f.dueToday.toLocaleString('en-CA')}</b></span><span><span>Overdue</span><b>${f.overdue.toLocaleString('en-CA')}</b></span></div></div>
@@ -4362,6 +4499,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
     if (user) {
       try { S.uid = (await user.id()) || ''; } catch (e) {}
       try { const c = await user.can('data.write'); if (c === false) S.canWrite = false; } catch (e) {}
+      S.roleWrite = S.canWrite; // the role's answer; syncWrite narrows S.canWrite per board
     }
     checkImport();
     if (window.KS) KS.users().then(l => { S.team = l; S.teamNames = l.filter(u => !u.disabled).map(u => u.name); }).catch(() => {});
@@ -4388,7 +4526,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
           S.boardId = null; selectBoard(pick);
           // reopen the saved view that was open before the reload
           const [svb, svid] = svk.split(' '), sv = svb === pick && S.page === 'board' && ((board() || {}).views || []).find(v => v.id === svid);
-          if (sv) { S.viewId = sv.id; S.view = svType(sv); saveSv(); render(); }
+          if (sv) { S.viewId = sv.id; S.view = svType(sv); svCols(sv); saveSv(); render(); }
           return;
         }
       }
@@ -4406,6 +4544,7 @@ html.mx-off.pet-docked .pet svg { animation: none; }
 <script src="/address.js"></script>
 <script src="/newlead.js"></script>
 <script src="/sequences-ui.js"></script>
+<script src="/msgtools.js"></script>
 <script src="/stats-ui.js"></script>
 <script src="/fun.js"></script>
 <script src="/install.js"></script>

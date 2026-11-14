@@ -116,7 +116,7 @@ module.exports = function push({ db, now, HttpError, readBody, send, safeUrl }) 
   // An in-app notification was just made for this person: push it to their devices (if they turned alerts on).
   function onNotify(user, n) {
     const subs = db.prepare('SELECT * FROM push_subs WHERE user_id = ?').all(user.id); if (!subs.length) return;
-    const title = { mention: 'You were mentioned', assign: 'Assigned to you', reminder: 'Reminder', automation: 'Solver.ca' }[n.kind] || 'Solver.ca';
+    const title = { mention: 'You were mentioned', assign: 'Assigned to you', reply: 'New reply', update: 'New update', reminder: 'Reminder', automation: 'Solver.ca' }[n.kind] || 'Solver.ca';
     const data = { title, body: String(n.text || '').slice(0, 300), tag: n.id, url: n.board ? `/#open=${encodeURIComponent(n.board)}${n.item ? '/' + encodeURIComponent(n.item) : ''}` : '/' };
     for (const s of subs.slice(0, 10)) sendTo(s, data).catch(() => {});
   }

@@ -80,8 +80,40 @@ module.exports = function email({ db, q, now, broadcast, HttpError, readBody, se
   const leadPhones = (board, item) => [...new Set((board.columns || []).filter(c => c.type === 'phone' || /phone|mobile|cell/i.test(c.title || ''))
     .map(c => phone10((item.values || {})[c.id])).filter(Boolean))];
 
+  // ---------- merge fields: {first name}, {name}, {rep} and any column by its title ({Debt Amount}, {Province}) ----------
+  // (Monday's {pulse.name} / {pulse.<column id>} work too.) A tag that matches nothing goes out as typed.
+  const firstName = n => { let s = String(n || '').trim().split(/\s+/)[0] || 'there'; s = s.replace(/[^\p{L}'-]/gu, '') || 'there'; return s === s.toLowerCase() || s === s.toUpperCase() ? s[0].toUpperCase() + s.slice(1).toLowerCase() : s; };
+  const tagKey = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const NOMERGE = /^(formula|button|file|files|board_relation|mirror|time_tracking|subtasks|dependency)$/;
+  function mergeCol(board, key) {
+    const k = tagKey(key), cols = (board && board.columns) || [], id = k.match(/^pulse\.([a-z0-9_]+)$/);
+    return cols.find(c => !NOMERGE.test(c.type) && (id ? c.id === id[1] : tagKey(c.title) === k)) || null;
+  }
+  function colText(c, v) {
+    if (c.type === 'checkbox') return v && v !== 'false' && v !== '0' ? 'Yes' : 'No'; // unticked is "No", never blank
+    if (v === undefined || v === null || v === '') return '';
+    if (c.type === 'status') { const l = (c.labels || []).find(x => String(x.id) === String(v)); return String(l ? l.label : v); }
+    if (c.type === 'number' && /currenc|money|\$/i.test(String(c.format || c.unit || '')) && isFinite(Number(v))) return '$' + Number(v).toLocaleString('en-CA', { maximumFractionDigits: 2 });
+    if (Array.isArray(v)) return v.map(x => typeof x === 'object' && x ? (x.name || x.label || x.text || '') : x).filter(Boolean).join(', ');
+    if (typeof v === 'object') return String(v.text || v.label || v.name || v.url || v.email || v.phone || v.date || '');
+    return String(v).replace(/\n{3,}/g, '\n\n');
+  }
+  const BUILTIN = k => /^first ?name$/.test(k) || k === 'name' || k === 'pulse.name' || k === 'rep';
+  const TAG = /\{\s*([^{}\n]{1,60}?)\s*\}/g;
+  // replacements are functions so a name with "$&" in it goes in as typed, not as a replace() pattern
+  const merge = (tpl, board, item, repName) => String(tpl || '').replace(TAG, (m, key) => {
+    const k = tagKey(key);
+    if (/^first ?name$/.test(k)) return firstName(item.name);
+    if (k === 'name' || k === 'pulse.name') return String(item.name || '').trim() || 'there';
+    if (k === 'rep') return firstName(repName);
+    const c = mergeCol(board, key); return c ? colText(c, (item.values || {})[c.id]) : m;
+  });
+  // tags that won't be filled in, and the column tags that are blank for this lead (so the preview can warn)
+  const mergeUnknown = (board, text) => [...new Set((String(text || '').match(TAG) || []).filter(t => { const k = tagKey(t.slice(1, -1)); return !BUILTIN(k) && !mergeCol(board, k); }))];
+  const mergeBlank = (board, item, text) => [...new Set((String(text || '').match(TAG) || []).map(t => mergeCol(board, t.slice(1, -1))).filter(c => c && !BUILTIN(tagKey(c.title)) && !colText(c, (item.values || {})[c.id])).map(c => c.title))];
+
   // Why this lead must not be messaged (null when it's fine)
-  const BAD = /junk|unqualified|opt(ed)?[\s-]*out|unsubscrib|do\s*not\s*(contact|email|call|text)|\bdnc\b|^stop$/i;
+  const BAD =/junk|unqualified|opt(ed)?[\s-]*out|unsubscrib|do\s*not\s*(contact|email|call|text)|\bdnc\b|^stop$/i;
   function blockedReason(board, item) {
     if (/\(copy\)/i.test(String(item.name || ''))) return 'This is a “(copy)” item. Copies are never messaged.';
     const group = (board.groups || []).find(g => g.id === item.group);
@@ -159,7 +191,9 @@ module.exports = function email({ db, q, now, broadcast, HttpError, readBody, se
       if (!subject) throw new HttpError(400, 'Add a subject.'); if (!text) throw new HttpError(400, 'Write a message.');
       if (String(b.text || '').replace(/\r\n/g, '\n').trim().length > 20000) throw new HttpError(400, 'That email is too long: keep it under 20,000 characters.'); // never send a cut-off email
       if (db.prepare('SELECT COUNT(*) AS n FROM email_log WHERE user_id = ? AND at > ?').get(user.id, new Date(Date.now() - 3600e3).toISOString()).n >= 60) throw new HttpError(429, 'That’s 60 emails in the last hour. Wait a bit before sending more.');
-      let out; try { out = await sendEmailNow({ user, from, bid, iid, to, subject, text }); }
+      // a saved template's {first name} / {Debt Amount} etc. are filled in here, as in a mass email
+      const rep = nameForFrom(from) || user.name || user.email;
+      let out; try { out = await sendEmailNow({ user, from, bid, iid, to, subject: merge(subject, board, item, rep), text: merge(text, board, item, rep) }); }
       catch (e) { console.error('email send:', e.message); throw new HttpError(502, 'The email didn’t send: ' + e.message); }
       return send(res, 200, { ok: true, threadId: out.threadId || null }), true;
     }
@@ -221,5 +255,5 @@ module.exports = function email({ db, q, now, broadcast, HttpError, readBody, se
   const firstMs = Number(process.env.EMAIL_REPLY_FIRST_MS) || 45e3, everyMs = Math.max(20e3, Number(process.env.EMAIL_REPLY_EVERY_MS) || 3 * 60e3);
   setTimeout(() => { checkReplies().catch(e => console.error('replies:', e.message)); setInterval(() => checkReplies().catch(e => console.error('replies:', e.message)), everyMs).unref(); }, firstMs).unref();
 
-  return { handle, gmail, emailReady, boardFrom, sendFromFor, nameForFrom, checkReplies, blockedReason, leadEmails, leadPhones, loadItem, fromOf, canSendRole, sendEmailNow, sendTextNow, env, phone10, isOptedOut, optOut };
+  return { handle, gmail, emailReady, boardFrom, sendFromFor, nameForFrom, checkReplies, merge, mergeUnknown, mergeBlank, blockedReason, leadEmails, leadPhones, loadItem, fromOf, canSendRole, sendEmailNow, sendTextNow, env, phone10, isOptedOut, optOut };
 };

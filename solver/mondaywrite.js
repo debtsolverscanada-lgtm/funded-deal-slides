@@ -142,9 +142,11 @@ module.exports = function mondaywrite({ db, q, now, broadcast, HttpError, send, 
       }
       const values = {}, raw = { values: {} };
       if (after.name !== before.name && after.name) values.name = raw.name = String(after.name);
-      const keys = new Set([...Object.keys(after.values || {}), ...Object.keys(before.values || {})].filter(k => !/__d?t$/.test(k)));
+      // a date's time ("<col>__dt") changed on its own: the date column is sent again, with its new time (or none)
+      const keys = new Set([...Object.keys(after.values || {}), ...Object.keys(before.values || {})].map(k => k.replace(/__dt$/, '')).filter(k => !/__t$/.test(k)));
       for (const k of keys) {
-        const a = (after.values || {})[k], bv = (before.values || {})[k]; if (JSON.stringify(a ?? '') === JSON.stringify(bv ?? '')) continue;
+        const a = (after.values || {})[k], bv = (before.values || {})[k];
+        if (JSON.stringify(a ?? '') === JSON.stringify(bv ?? '') && JSON.stringify((after.values || {})[k + '__dt'] ?? '') === JSON.stringify((before.values || {})[k + '__dt'] ?? '')) continue;
         raw.values[k] = a ?? '';
         const dt = (after.values || {})[k + '__dt'], wt = a && dt ? withTime(a, dt) : null;
         if (wt) (raw.dt = raw.dt || {})[k] = wt;
