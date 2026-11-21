@@ -55,6 +55,9 @@ module.exports = function newleads({ db, q, now, HttpError, readBody, send, canS
       const out = [];
       for (const r of rows) {
         const info = boardInfo(r.board); if (!info || !canSee(user, info.access)) continue;
+        // a NEW LEAD pop-up is only for the rep who gets the lead: admins never get them (they're on every board), and guests/viewers
+        // only for a board they're shared on. NEW CLIENT (a signed lead landing on the Clients board) still shows to admins.
+        if (r.kind !== 'client' && (user.role === 'admin' || (user.role !== 'member' && !((info.access && info.access.members) || []).some(e => String(e).toLowerCase() === String(user.email || '').toLowerCase())))) continue;
         const ir = q.doc.get(`boards/${r.board}/items/${r.item}`); if (!ir) continue; // deleted since
         if (!itemVisible(user, info, JSON.parse(ir.data))) continue; // "only items assigned to them" boards: just theirs
         out.push({ id: r.id, at: r.at, board: r.board, boardName: info.name, item: r.item, name: r.name, email: r.email, phone: r.phone, kind: r.kind || 'lead' });
