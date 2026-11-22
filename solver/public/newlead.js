@@ -4,6 +4,9 @@
 (() => {
   'use strict';
   let queue = [], shown = null, busy = false;
+  // closed here: never shown again, even if a check that started before the X was tapped still lists it, or the "seen" save failed
+  const closed = new Set((() => { try { return JSON.parse(localStorage.getItem('ks-nl-closed') || '[]'); } catch (e) { return []; } })());
+  const remember = id => { closed.add(id); try { localStorage.setItem('ks-nl-closed', JSON.stringify([...closed].slice(-300))); } catch (e) {} };
   const S = () => (window.SolverApp && window.SolverApp.S) || null;
   const api = (m, u, b) => window.KS.api(m, u, b);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -19,7 +22,8 @@
       const known = new Set(queue.map(l => l.id)), quiet = [];
       for (const l of d.leads || []) {
         if (known.has(l.id)) continue;
-        if (onBoard(l)) { quiet.push(l.id); continue; } // already looking at that board
+        if (closed.has(l.id)) { quiet.push(l.id); continue; } // closed already: just tell the server again
+        if (onBoard(l)) { remember(l.id); quiet.push(l.id); continue; } // already looking at that board
         queue.push(l);
       }
       seen(quiet); draw();
@@ -46,7 +50,7 @@
   }
   function next(open) {
     const l = queue.shift(); if (!l) return draw();
-    seen([l.id]); shown = null; draw();
+    remember(l.id); seen([l.id]); shown = null; draw();
     if (open && window.SolverOpen) window.SolverOpen(l.board, l.item);
   }
   // capture phase + stop: one Escape closes only the banner (the top layer), not the drawer/window underneath too
