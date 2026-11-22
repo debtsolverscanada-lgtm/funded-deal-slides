@@ -1860,6 +1860,12 @@ html.mx-off.pet-docked .pet svg { animation: none; }
   }, { passive: true });
   // a held live change waits for the press to finish: rebuilding on mousedown would swap the button under the pointer
   // (e.g. "Post update") and its click would never fire
+  // iPhone: the page itself never scrolls (#content does), but iOS can still nudge the whole window down (after the
+  // keyboard closes, a pop-up goes, or a focus jump) and then nothing scrolls it back: snap it home whenever that happens
+  const winHome = () => { if ((window.scrollY || window.scrollX) && document.getElementById('content')) window.scrollTo(0, 0); };
+  window.addEventListener('scroll', winHome, { passive: true });
+  ['focusout', 'touchend', 'visibilitychange'].forEach(ev => document.addEventListener(ev, () => setTimeout(winHome, 60), { passive: true }));
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => setTimeout(winHome, 60));
   let ptrDown = false;
   const flushPending = () => { if (S.pendingRender && !isEditing() && !ptrDown) { S.pendingRender = false; render(); } else if (tvOn()) onContentScroll(); };
   document.addEventListener('pointerdown', () => { ptrDown = true; }, true);
